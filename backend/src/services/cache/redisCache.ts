@@ -1,5 +1,6 @@
 import { Redis } from "ioredis";
 import { env } from "../../config/env.js";
+import { logger } from "../../utils/logger.js";
 
 class RedisCache {
   private client: Redis | null = null;
@@ -20,16 +21,16 @@ class RedisCache {
         });
 
         this.client.on("error", (err) => {
-          console.error("Redis Cache Error:", err);
+          logger.error({ err }, "Redis cache error");
           this.isEnabled = false;
         });
 
         this.client.on("connect", () => {
           this.isEnabled = true;
-          console.log("Redis Cache Connected");
+          logger.info("Redis cache connected");
         });
       } catch (err) {
-        console.error("Failed to initialize Redis Cache:", err);
+        logger.error({ err }, "Failed to initialize Redis cache");
         this.isEnabled = false;
       }
     }
@@ -54,7 +55,7 @@ class RedisCache {
       await this.client.set(key, JSON.stringify(result), "EX", ttlSeconds);
       return result;
     } catch (err) {
-      console.warn(`Redis Cache getOrSet failed for key ${key}:`, err);
+      logger.warn({ err, key }, "Redis cache getOrSet failed; failing open");
       return fetcher(); // fail open
     }
   }
@@ -64,7 +65,7 @@ class RedisCache {
     try {
       await this.client.del(key);
     } catch (err) {
-      console.warn(`Redis Cache invalidate failed for key ${key}:`, err);
+      logger.warn({ err, key }, "Redis cache invalidate failed");
     }
   }
 }

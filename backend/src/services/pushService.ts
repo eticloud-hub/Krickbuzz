@@ -1,6 +1,7 @@
 import * as webpush from "web-push";
 import { env } from "../config/env.js";
 import { pool } from "../db/pool.js";
+import { logger } from "../utils/logger.js";
 
 export interface PushSubscriptionRow {
   matchId: string;
@@ -54,6 +55,28 @@ function getPushSender(): ReturnType<typeof webpush.setVapidDetails> | null {
   }
 }
 
+const PUSH_TIMEOUT_MS = 5000;
+
+async function withPushTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  const controller = new AbortController();
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error("Web Push request timed out"));
+    }, ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 export async function sendWicketPush(
   matchId: string,
   ball: {
@@ -87,7 +110,12 @@ export async function sendWicketPush(
     subscriptions.map(async (sub) => {
       const subscription = { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } };
       try {
-        await webpush.sendNotification(subscription as never, payload);
+        await withPushTimeout(
+          webpush.sendNotification(subscription as never, payload, {
+            timeout: PUSH_TIMEOUT_MS,
+          }),
+          PUSH_TIMEOUT_MS
+        );
       } catch (err: unknown) {
         const status = (err as { statusCode?: number } | null)?.statusCode;
         if (status === 404 || status === 410) {
@@ -103,4 +131,9 @@ export async function sendWicketPush(
       [staleEndpoints]
     );
   }
+
+  logger.info(
+    { event: "push_sent", matchId, sentCount: subscriptions.length - staleEndpoints.length, prunedCount: staleEndpoints.length },
+    "Wicket push notifications processed"
+  );
 }

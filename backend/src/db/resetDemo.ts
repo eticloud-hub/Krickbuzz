@@ -1,4 +1,5 @@
 import { pool } from "./pool.js";
+import { logger } from "../utils/logger.js";
 
 async function main(): Promise<void> {
   const client = await pool.connect();
@@ -29,10 +30,10 @@ async function main(): Promise<void> {
     );
 
     await client.query("COMMIT");
-    console.log("Demo data reset successfully");
+    logger.info({ matchId: "demo" }, "Demo data reset successfully");
   } catch (err) {
     await client.query("ROLLBACK");
-    console.error("Reset failed:", err);
+    logger.error({ err, matchId: "demo" }, "Reset failed");
     process.exit(1);
   } finally {
     client.release();

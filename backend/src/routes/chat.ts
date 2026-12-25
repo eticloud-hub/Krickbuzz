@@ -7,6 +7,7 @@ import { createRateLimiter } from "../middleware/rateLimiter.js";
 import { moderateChat, askTheMatch } from "../services/ai/aiService.js";
 import { wsHub } from "../services/ws/wsHub.js";
 import { matchIdSchema } from "../validators/common.js";
+import { logger } from "../utils/logger.js";
 
 const router = Router();
 
@@ -51,6 +52,10 @@ router.post(
 
     const mod = await moderateChat(text);
     if (!mod.allowed) {
+      logger.info(
+        { event: "chat_blocked", matchId, reason: mod.reason },
+        "Chat message blocked by moderation"
+      );
       res.status(422).json({ error: "Message blocked" });
       return;
     }

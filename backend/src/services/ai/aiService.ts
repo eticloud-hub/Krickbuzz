@@ -3,6 +3,8 @@ import { env } from "../../config/env.js";
 import { pool } from "../../db/pool.js";
 import { wsHub } from "../ws/wsHub.js";
 import { computeScoreboard } from "../scoreboard.js";
+import { logger } from "../../utils/logger.js";
+import { withSpan } from "../../config/telemetry.js";
 
 const PROFANITY_REGEX = /\b(fuck|shit|bitch|asshole|bastard|slur|nigger|faggot|cunt|dick|pussy)\b/i;
 
@@ -15,17 +17,26 @@ function getClient(): GoogleGenAI | null {
   return new GoogleGenAI({ apiKey: env.GEMINI_API_KEY });
 }
 
-async function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error("timeout")), ms);
-    p.then((v) => {
-      clearTimeout(t);
-      resolve(v);
-    }).catch((e) => {
-      clearTimeout(t);
-      reject(e);
-    });
-  });
+async function withAbortTimeout<T>(
+  ms: number,
+  fn: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error("timeout")), ms);
+  try {
+    return await Promise.race([
+      fn(controller.signal),
+      new Promise<T>((_, reject) => {
+        controller.signal.addEventListener(
+          "abort",
+          () => reject(new Error("timeout")),
+          { once: true }
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function moderateChat(text: string): Promise<{ allowed: boolean; reason: string }> {
@@ -36,13 +47,12 @@ export async function moderateChat(text: string): Promise<{ allowed: boolean; re
   if (!client) return { allowed: true, reason: "no-key" };
 
   try {
-    const response = await withTimeout(
+    const response = await withAbortTimeout(2500, (abortSignal) =>
       client.models.generateContent({
         model: env.LLM_MODEL,
         contents: `Moderate this chat message for a live sports match. Return JSON only: {"allowed": boolean, "reason": string}. Message: ${JSON.stringify(text)}`,
-        config: { temperature: 0, responseMimeType: "application/json" },
-      }),
-      2500
+        config: { temperature: 0, responseMimeType: "application/json", abortSignal },
+      })
     );
     const raw = (response.text ?? "").trim();
     const parsed = JSON.parse(raw) as { allowed?: boolean; reason?: string };
@@ -50,7 +60,8 @@ export async function moderateChat(text: string): Promise<{ allowed: boolean; re
       return { allowed: parsed.allowed, reason: parsed.reason ?? "" };
     }
     return { allowed: true, reason: "fallback" };
-  } catch {
+  } catch (err) {
+    logger.warn({ event: "llm_fallback", err, op: "moderateChat" }, "LLM moderation fallback");
     return { allowed: true, reason: "fallback" };
   }
 }
@@ -62,20 +73,21 @@ export async function generateBallCommentary(matchId: string, ball: { seq: numbe
   if (hasKey()) {
     try {
       const client = getClient()!;
-      const response = await withTimeout(
+      const response = await withAbortTimeout(4000, (abortSignal) =>
         client.models.generateContent({
           model: env.LLM_MODEL,
           contents: `Write a crisp cricket commentary line (max 140 chars) for this ball: batter=${ball.batter}, bowler=${ball.bowler}, runsBatter=${ball.runsBatter}, runsExtra=${ball.runsExtra}, extraType=${ball.extraType}, isWicket=${ball.isWicket}, wicketType=${ball.wicketType}. Return only the commentary text.`,
-          config: { temperature: 0.2, maxOutputTokens: 60 },
-        }),
-        4000
+          config: { temperature: 0.2, maxOutputTokens: 60, abortSignal },
+        })
       );
       const text = (response.text ?? "").trim().slice(0, 140);
       commentary = text.length > 0 ? text : deterministicCommentary(ball);
-    } catch {
+    } catch (err) {
+      logger.warn({ event: "llm_fallback", err, matchId, seq, op: "commentary" }, "LLM commentary fallback");
       commentary = deterministicCommentary(ball);
     }
   } else {
+    logger.info({ event: "llm_fallback", matchId, seq, op: "commentary", reason: "no-key" }, "Using deterministic commentary");
     commentary = deterministicCommentary(ball);
   }
 
@@ -103,43 +115,54 @@ function deterministicCommentary(ball: { batter: string; bowler: string; runsBat
 }
 
 export async function askTheMatch(matchId: string, question: string): Promise<{ answer: string; grounded: boolean }> {
-  const factPack = await buildFactPack(matchId);
+  return withSpan("askTheMatch", { "match.id": matchId }, async (span) => {
+    const factPack = await buildFactPack(matchId);
 
-  if (!hasKey()) {
-    return deterministicAsk(question, factPack);
-  }
-
-  try {
-    const client = getClient()!;
-    const response = await withTimeout(
-      client.models.generateContent({
-        model: env.LLM_MODEL,
-        contents: `You are a cricket match analyst. Answer ONLY from the provided JSON fact pack. If the question cannot be answered from the data, return JSON {"supported": false, "answer": "The stored match data does not contain that information."}. Otherwise return JSON {"supported": true, "answer": "<answer>"}. Fact pack: ${JSON.stringify(factPack)}. Question: ${JSON.stringify(question)}`,
-        config: { temperature: 0, responseMimeType: "application/json" },
-      }),
-      5000
-    );
-    const raw = (response.text ?? "").trim();
-    const parsed = JSON.parse(raw) as { supported?: boolean; answer?: string };
-    if (!parsed.supported) {
-      return { answer: parsed.answer ?? "The stored match data does not contain that information.", grounded: false };
+    if (!hasKey()) {
+      const res = deterministicAsk(question, factPack);
+      span.setAttribute("ai.grounded", res.grounded);
+      span.setAttribute("ai.fallback", true);
+      return res;
     }
-    const answer = parsed.answer ?? "";
-    // Numeric post-check: verify standalone numbers exist in fact pack.
-    const factNumbers = new Set<string>();
-    const factStr = JSON.stringify(factPack);
-    const numMatches = factStr.match(/\d+/g) ?? [];
-    for (const n of numMatches) factNumbers.add(n);
-    const answerNums = answer.match(/\b\d+\b/g) ?? [];
-    for (const n of answerNums) {
-      if (!factNumbers.has(n) && Number(n) > 12) {
-        return { answer: "The stored match data does not contain that information.", grounded: false };
+
+    try {
+      const client = getClient()!;
+      const response = await withAbortTimeout(6000, (abortSignal) =>
+        client.models.generateContent({
+          model: env.LLM_MODEL,
+          contents: `You are a cricket match analyst. Answer ONLY from the provided JSON fact pack. If the question cannot be answered from the data, return JSON {"supported": false, "answer": "The stored match data does not contain that information."}. Otherwise return JSON {"supported": true, "answer": "<answer>"}. Fact pack: ${JSON.stringify(factPack)}. Question: ${JSON.stringify(question)}`,
+          config: { temperature: 0, responseMimeType: "application/json", abortSignal },
+        })
+      );
+      const raw = (response.text ?? "").trim();
+      const parsed = JSON.parse(raw) as { supported?: boolean; answer?: string };
+      if (!parsed.supported) {
+        span.setAttribute("ai.grounded", false);
+        return { answer: parsed.answer ?? "The stored match data does not contain that information.", grounded: false };
       }
+      const answer = parsed.answer ?? "";
+      // Numeric post-check: verify standalone numbers exist in fact pack.
+      const factNumbers = new Set<string>();
+      const factStr = JSON.stringify(factPack);
+      const numMatches = factStr.match(/\d+/g) ?? [];
+      for (const n of numMatches) factNumbers.add(n);
+      const answerNums = answer.match(/\b\d+\b/g) ?? [];
+      for (const n of answerNums) {
+        if (!factNumbers.has(n) && Number(n) > 12) {
+          span.setAttribute("ai.grounded", false);
+          return { answer: "The stored match data does not contain that information.", grounded: false };
+        }
+      }
+      span.setAttribute("ai.grounded", true);
+      return { answer, grounded: true };
+    } catch (err) {
+      logger.warn({ event: "llm_fallback", err, matchId, op: "askTheMatch" }, "LLM ask fallback");
+      const res = deterministicAsk(question, factPack);
+      span.setAttribute("ai.grounded", res.grounded);
+      span.setAttribute("ai.fallback", true);
+      return res;
     }
-    return { answer, grounded: true };
-  } catch {
-    return deterministicAsk(question, factPack);
-  }
+  });
 }
 
 interface FactPack {
@@ -247,13 +270,12 @@ export async function generateInningsSummary(matchId: string, innings: number): 
   if (hasKey()) {
     try {
       const client = getClient()!;
-      const response = await withTimeout(
+      const response = await withAbortTimeout(5000, (abortSignal) =>
         client.models.generateContent({
           model: env.LLM_MODEL,
           contents: `Summarize this innings in 3 bullet points grounded in the data. Return JSON {"highlights": string[]}. Data: ${JSON.stringify(factPack)}`,
-          config: { temperature: 0.2, responseMimeType: "application/json" },
-        }),
-        5000
+          config: { temperature: 0.2, responseMimeType: "application/json", abortSignal },
+        })
       );
       const raw = (response.text ?? "").trim();
       const parsed = JSON.parse(raw) as { highlights?: string[] };

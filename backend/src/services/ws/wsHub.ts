@@ -2,6 +2,8 @@ import { WebSocketServer, WebSocket } from "ws";
 import { createServer } from "http";
 import { Redis } from "ioredis";
 import { pool } from "../../db/pool.js";
+import { logger } from "../../utils/logger.js";
+import { withSpan } from "../../config/telemetry.js";
 
 export interface BallEvent {
   type: "ball";
@@ -91,6 +93,10 @@ export class WsHub {
         pendingQueue: [],
       };
       this.sockets.set(ws, info);
+      logger.info(
+        { event: "ws_connect", matchId, seq: since },
+        "WebSocket client connected"
+      );
 
       ws.on("message", () => {
         // ignore client messages
@@ -123,7 +129,7 @@ export class WsHub {
 
     this.redisSubscriber.psubscribe("match:*:events", (err) => {
       if (err) {
-        console.error("Redis psubscribe error:", err);
+        logger.error({ err }, "Redis psubscribe error");
       }
     });
 
@@ -146,6 +152,10 @@ export class WsHub {
       return;
     }
 
+    await withSpan(
+      "wsReplay",
+      { "match.id": info.matchId, "ws.since": info.lastSentSeq },
+      async (span) => {
     try {
       const result = await pool.query(
         "SELECT id, match_id, seq, innings, over, ball_in_over, batter, bowler, runs_batter, runs_extra, extra_type, is_legal, is_wicket, wicket_type, commentary, created_at FROM balls WHERE match_id = $1 AND seq > $2 ORDER BY seq ASC",
@@ -176,9 +186,18 @@ export class WsHub {
         this.send(info.ws, event);
         info.lastSentSeq = row.seq;
       }
+      span.setAttribute("ws.replayed_count", result.rows.length);
+      if (result.rows.length > 0) {
+        logger.info(
+          { event: "ws_replay", matchId: info.matchId, seq: info.lastSentSeq, replayedCount: result.rows.length },
+          "Replayed missed balls over WebSocket"
+        );
+      }
     } catch (err) {
-      console.error("Replay error:", err);
+      logger.error({ event: "ws_replay", matchId: info.matchId, seq: info.lastSentSeq, err }, "WebSocket replay error");
     }
+      }
+    );
 
     info.live = true;
     this.flushPending(info);

@@ -20,6 +20,7 @@ import type {
 } from "@/types/contract";
 
 const DEFAULT_API_URL = "http://localhost:4000";
+const DEFAULT_TIMEOUT_MS = 8000;
 
 export class ApiError extends Error {
   readonly status: number;
@@ -44,6 +45,8 @@ export interface ApiRequestOptions extends Omit<RequestInit, "headers" | "body">
   token?: string | null;
   headers?: Record<string, string>;
   body?: unknown;
+  /** Request timeout in milliseconds (defaults to 8000ms). */
+  timeoutMs?: number;
 }
 
 function getBaseUrl(): string {
@@ -129,7 +132,7 @@ export async function apiRequest<T>(
   path: string,
   options: ApiRequestOptions = {}
 ): Promise<T> {
-  const { token, headers = {}, body, ...rest } = options;
+  const { token, headers = {}, body, timeoutMs = DEFAULT_TIMEOUT_MS, signal, ...rest } = options;
   const url = `${getBaseUrl()}${path.startsWith("/") ? path : `/${path}`}`;
 
   const requestHeaders: Record<string, string> = {
@@ -145,20 +148,45 @@ export async function apiRequest<T>(
     requestHeaders["Authorization"] = `Bearer ${token}`;
   }
 
+  const controller = new AbortController();
+  let didTimeout = false;
+  const timer = setTimeout(() => {
+    didTimeout = true;
+    controller.abort();
+  }, timeoutMs);
+
+  const forwardAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      controller.abort();
+    } else {
+      signal.addEventListener("abort", forwardAbort, { once: true });
+    }
+  }
+
   let response: Response;
   try {
     response = await fetch(url, {
       ...rest,
+      signal: controller.signal,
       headers: requestHeaders,
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch (err) {
+    if (didTimeout) {
+      throw new ApiError(408, "NETWORK_ERROR", "Request timed out — retry", err);
+    }
     throw new ApiError(
       0,
       "NETWORK_ERROR",
       err instanceof Error ? err.message : "Network connection failed.",
       err
     );
+  } finally {
+    clearTimeout(timer);
+    if (signal) {
+      signal.removeEventListener("abort", forwardAbort);
+    }
   }
 
   const contentType = response.headers.get("content-type") ?? "";

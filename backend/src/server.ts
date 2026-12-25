@@ -1,9 +1,12 @@
+import "./config/telemetry.js";
+import { randomUUID } from "node:crypto";
 import express from "express";
 import cors from "cors";
 import compression from "compression";
 import { pinoHttp } from "pino-http";
 import { createServer } from "http";
 import { env } from "./config/env.js";
+import { logger } from "./utils/logger.js";
 import authRoutes from "./routes/auth.js";
 import matchesRoutes from "./routes/matches.js";
 import predictionsRoutes from "./routes/predictions.js";
@@ -17,19 +20,55 @@ import { errorHandler } from "./middleware/errorHandler.js";
 import { setOnBallCommitted, setOnInningsEnded } from "./services/matchService.js";
 import { generateBallCommentary } from "./services/ai/aiService.js";
 import { requireAuth, requireRole } from "./middleware/auth.js";
+import {
+  getMetricsSnapshot,
+  latencyMetricsMiddleware,
+} from "./middleware/latencyMetrics.js";
 
 const app = express();
 
 app.use(
   pinoHttp({
-    level: process.env.NODE_ENV === "production" ? "info" : "debug",
-    redact: [
-      "req.headers.authorization",
-      "req.headers.cookie",
-      "req.body.password",
-      "res.headers.authorization",
-      "res.headers['set-cookie']",
-    ],
+    logger,
+    genReqId: (req, res) => {
+      const existing = req.headers["x-request-id"];
+      const requestId =
+        typeof existing === "string" && existing.trim()
+          ? existing.trim()
+          : randomUUID();
+      res.setHeader("x-request-id", requestId);
+      return requestId;
+    },
+    customSuccessObject: (req, res, val) => {
+      const path = (req.url ?? "").split("?")[0] || "/";
+      const matchId =
+        (req as express.Request).params?.id !== undefined
+          ? String((req as express.Request).params.id)
+          : undefined;
+      return {
+        requestId: req.id,
+        method: req.method,
+        path,
+        statusCode: res.statusCode,
+        latencyMs: val.responseTime,
+        ...(matchId ? { matchId } : {}),
+      };
+    },
+    customErrorObject: (req, res, _err, val) => {
+      const path = (req.url ?? "").split("?")[0] || "/";
+      const matchId =
+        (req as express.Request).params?.id !== undefined
+          ? String((req as express.Request).params.id)
+          : undefined;
+      return {
+        requestId: req.id,
+        method: req.method,
+        path,
+        statusCode: res.statusCode,
+        latencyMs: val.responseTime,
+        ...(matchId ? { matchId } : {}),
+      };
+    },
   })
 );
 
@@ -51,6 +90,7 @@ app.use(
 );
 
 app.use(express.json());
+app.use(latencyMetricsMiddleware);
 
 // HTTP response compression (Brotli when supported, gzip fallback).
 // Skip WebSocket upgrade paths (/ws) and only compress responses over 1 KB.
@@ -69,6 +109,20 @@ app.get("/api/health", (_req, res) => {
   res.status(200).json({ status: "ok" });
 });
 
+app.get(
+  "/api/metrics",
+  (req, res, next) => {
+    if (process.env.NODE_ENV === "production") {
+      requireAuth(req, res, () => requireRole("admin")(req, res, next));
+      return;
+    }
+    next();
+  },
+  (_req, res) => {
+    res.status(200).json(getMetricsSnapshot());
+  }
+);
+
 app.use("/api/auth", authRoutes);
 app.use("/api/matches", matchesRoutes);
 app.use("/api/matches", predictionsRoutes);
@@ -79,6 +133,9 @@ app.use("/api/push", pushRoutes);
 app.use(errorHandler);
 
 const server = createServer(app);
+// Bound HTTP request/header lifetimes without interrupting upgraded /ws connections.
+server.requestTimeout = 15000;
+server.headersTimeout = 16000;
 
 // WebSocket hub: replays missed balls before pushing live events.
 wsHub.attach(server);
@@ -86,30 +143,29 @@ wsHub.attach(server);
 // AI hooks: fire-and-forget commentary on every ball; summary on innings end.
 setOnBallCommitted((matchId, ball) => {
   void generateBallCommentary(matchId, ball).catch((err) => {
-    // eslint-disable-next-line no-console
-    console.error("generateBallCommentary failed", err);
+    logger.error({ err, matchId, seq: ball.seq }, "generateBallCommentary failed");
   });
 });
 setOnInningsEnded((matchId, innings) => {
   void generateInningsSummary(matchId, innings).catch((err) => {
-    // eslint-disable-next-line no-console
-    console.error("generateInningsSummary failed", err);
+    logger.error({ err, matchId, innings }, "generateInningsSummary failed");
   });
 });
 
-// Startup structured log
-const integrationLog = [
-  `AI: live=${Boolean(hubEnv.CRICKET_DATA_API_KEY && hubEnv.ENABLE_LIVE_SYNC === "true")}/${hubEnv.ENABLE_LIVE_SYNC}`,
-  `Redis: enabled=${Boolean(hubEnv.REDIS_URL)}/${hubEnv.REDIS_URL?.startsWith("rediss") ? "TLS" : "local"}`,
-  `LiveAPI: enabled=${Boolean(hubEnv.CRICKET_DATA_API_KEY && hubEnv.ENABLE_LIVE_SYNC === "true")}`,
-  `WebPush: enabled=${!!(hubEnv.VAPID_PUBLIC_KEY && hubEnv.VAPID_PRIVATE_KEY)}`,
-].join(", ");
-
 if (process.env.NODE_ENV !== "test") {
-  console.log(`[${new Date().toISOString()}] Server starting — ${integrationLog}`);
+  logger.info(
+    {
+      port: env.PORT,
+      aiLive: Boolean(hubEnv.GEMINI_API_KEY?.trim()),
+      redisEnabled: Boolean(hubEnv.REDIS_URL),
+      redisTls: Boolean(hubEnv.REDIS_URL?.startsWith("rediss")),
+      liveApiEnabled: Boolean(hubEnv.CRICKET_DATA_API_KEY && hubEnv.ENABLE_LIVE_SYNC === "true"),
+      webPushEnabled: Boolean(hubEnv.VAPID_PUBLIC_KEY && hubEnv.VAPID_PRIVATE_KEY),
+    },
+    "Server starting"
+  );
   server.listen(env.PORT, () => {
-    // eslint-disable-next-line no-console
-    console.log(`Server listening on port ${env.PORT}`);
+    logger.info({ port: env.PORT }, "Server listening");
   });
 }
 

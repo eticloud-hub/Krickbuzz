@@ -5,6 +5,9 @@ import type { WsEvent } from "./ws/wsHub.js";
 import { computeScoreboard } from "./scoreboard.js";
 import { listLeaderboard, scorePrediction } from "./predictionsService.js";
 import { cache } from "./cache/redisCache.js";
+import { logger } from "../utils/logger.js";
+import { withSpan } from "../config/telemetry.js";
+import { recordBallFanout } from "../middleware/latencyMetrics.js";
 
 export interface RecordBallInput {
   innings: 1 | 2;
@@ -103,6 +106,14 @@ function runsInOver(balls: Array<{ runs_batter: number; runs_extra: number; is_l
 }
 
 export async function recordBall(matchId: string, input: RecordBallInput): Promise<BallCommitted> {
+  return withSpan(
+    "recordBall",
+    {
+      "match.id": matchId,
+      "match.innings": input.innings,
+      "ball.is_wicket": input.isWicket,
+    },
+    async (span) => {
   const client: PoolClient = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -239,13 +250,29 @@ export async function recordBall(matchId: string, input: RecordBallInput): Promi
       scoreboard,
       createdAt: insertResult.rows[0].created_at,
     };
+    const fanoutStartNs = process.hrtime.bigint();
     wsHub.publish(wsEvent);
+    const ballFanoutMs = Number(process.hrtime.bigint() - fanoutStartNs) / 1e6;
+    recordBallFanout(ballFanoutMs);
+    logger.info(
+      {
+        event: "ball_emit",
+        matchId,
+        seq: newSeq,
+        innings: input.innings,
+        over,
+        isWicket: input.isWicket,
+        ball_fanout_ms: Number(ballFanoutMs.toFixed(2)),
+      },
+      "Ball event emitted"
+    );
 
     // Invalidate caches on new ball
     void cache.invalidate(`balls:${matchId}:since0`);
     void cache.invalidate("matches:all");
 
     await client.query("COMMIT");
+    span.setAttribute("ball.seq", ball.seq);
     return ball;
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
@@ -253,6 +280,8 @@ export async function recordBall(matchId: string, input: RecordBallInput): Promi
   } finally {
     client.release();
   }
+    }
+  );
 }
 
 async function scoreOverPredictions(
@@ -261,6 +290,10 @@ async function scoreOverPredictions(
   innings: number,
   over: number
 ): Promise<void> {
+  return withSpan(
+    "scoreOverPredictions",
+    { "match.id": matchId, "match.innings": innings, "match.over": over },
+    async (span) => {
   const overBalls = await fetchInningsBalls(matchId, innings);
   const totalRuns = runsInOver(overBalls, over);
 
@@ -272,6 +305,7 @@ async function scoreOverPredictions(
   );
 
   if (predResult.rows.length > 0) {
+    span.setAttribute("predictions.scored_count", predResult.rows.length);
     // Compute scored rows and bulk-update in one statement.
     const values: string[] = [];
     const params: unknown[] = [];
@@ -302,4 +336,6 @@ async function scoreOverPredictions(
 
   // Invalidate leaderboard cache when over completes
   void cache.invalidate(`leaderboard:${matchId}:${innings}`);
+    }
+  );
 }

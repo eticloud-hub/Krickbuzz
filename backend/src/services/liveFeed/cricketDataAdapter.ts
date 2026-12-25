@@ -1,6 +1,7 @@
 import { env } from "../../config/env.js";
 import { pool } from "../../db/pool.js";
 import { wsHub } from "../ws/wsHub.js";
+import { logger } from "../../utils/logger.js";
 
 interface CricApiScore {
   r: number;
@@ -61,13 +62,25 @@ function mapStatus(match: CricApiMatch): "upcoming" | "live" | "completed" {
   return "upcoming";
 }
 
+const CRICAPI_TIMEOUT_MS = 5000;
+
 async function fetchCurrentMatches(apiKey: string): Promise<CricApiMatch[] | null> {
   const url = `https://api.cricapi.com/v1/currentMatches?apikey=${encodeURIComponent(apiKey)}&offset=0`;
-  const response = await fetch(url);
-  const body = (await response.json()) as CricApiResponse;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CRICAPI_TIMEOUT_MS);
+  let body: CricApiResponse;
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    body = (await response.json()) as CricApiResponse;
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (body.status && body.status !== "success") {
-    console.warn(`[liveFeed] CricAPI returned status="${body.status}" reason="${body.reason ?? "unknown"}" — skipping this cycle`);
+    logger.warn(
+      { event: "live_sync", status: body.status, reason: body.reason ?? "unknown" },
+      "CricAPI returned non-success status; skipping cycle"
+    );
     return null;
   }
 
@@ -166,15 +179,18 @@ async function pollOnce(apiKey: string): Promise<void> {
       }
     }
 
-    console.log(`[liveFeed] Synced ${upserted}/${matches.length} matches from CricAPI`);
+    logger.info(
+      { event: "live_sync", upserted, total: matches.length },
+      "Synced matches from CricAPI"
+    );
   } catch (err) {
-    console.error("[liveFeed] Poll failed, skipping cycle:", err);
+    logger.error({ event: "live_sync", err }, "Live feed poll failed; skipping cycle");
   }
 }
 
 export function startLiveSync(): void {
   if (!isLiveSyncEnabled()) {
-    console.log("[liveFeed] Live sync disabled (needs CRICKET_DATA_API_KEY + ENABLE_LIVE_SYNC=true)");
+    logger.info({ event: "live_sync", enabled: false }, "Live sync disabled");
     return;
   }
   if (pollTimer) return;
@@ -182,7 +198,7 @@ export function startLiveSync(): void {
   const apiKey = resolveApiKey();
   const interval = Math.max(15000, Number(env.LIVE_POLL_INTERVAL_MS) || 60000);
 
-  console.log(`[liveFeed] Live sync enabled, polling CricAPI every ${interval}ms`);
+  logger.info({ event: "live_sync", enabled: true, intervalMs: interval }, "Live sync enabled");
   pollTimer = setInterval(() => {
     void pollOnce(apiKey);
   }, interval);

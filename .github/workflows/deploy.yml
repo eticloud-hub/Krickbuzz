@@ -1,0 +1,188 @@
+name: Verify, Deploy & Health Check
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-main
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Typecheck, Test & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+
+      - name: Backend typecheck
+        working-directory: backend
+        run: npm run typecheck
+
+      - name: Backend unit & contract tests
+        working-directory: backend
+        run: npm test
+
+      - name: Backend build
+        working-directory: backend
+        run: npm run build
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Frontend typecheck
+        working-directory: frontend
+        run: npm run typecheck
+
+      - name: Frontend unit tests
+        working-directory: frontend
+        run: npm test
+
+      - name: Frontend production build
+        working-directory: frontend
+        env:
+          NEXT_PUBLIC_API_URL: ${{ vars.NEXT_PUBLIC_API_URL || 'http://localhost:4000' }}
+          NEXT_PUBLIC_WS_URL: ${{ vars.NEXT_PUBLIC_WS_URL || 'ws://localhost:4000/ws' }}
+        run: npm run build
+
+  deploy:
+    name: Migrate, Deploy & Verify Health
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies for migration
+        working-directory: backend
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          if [ -n "${DATABASE_URL}" ]; then
+            npm ci
+          else
+            echo "DATABASE_URL secret not configured — skipping migration install."
+          fi
+
+      # Expand-and-contract: only run backwards-compatible migrations before deploy.
+      # Drop old columns/tables in a later release after rollback window has passed.
+      - name: Run backwards-compatible database migrations
+        working-directory: backend
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+        run: |
+          if [ -n "${DATABASE_URL}" ]; then
+            npm run db:migrate
+          else
+            echo "DATABASE_URL secret not configured — skipping migrations."
+          fi
+
+      - name: Trigger platform deploy hooks
+        env:
+          RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+          VERCEL_DEPLOY_HOOK: ${{ secrets.VERCEL_DEPLOY_HOOK }}
+        run: |
+          if [ -n "${RENDER_DEPLOY_HOOK}" ]; then
+            echo "Triggering Render backend deploy..."
+            curl --fail --silent --show-error -X POST "${RENDER_DEPLOY_HOOK}" > /dev/null
+          else
+            echo "RENDER_DEPLOY_HOOK not set — skipping backend deploy trigger."
+          fi
+
+          if [ -n "${VERCEL_DEPLOY_HOOK}" ]; then
+            echo "Triggering Vercel frontend deploy..."
+            curl --fail --silent --show-error -X POST "${VERCEL_DEPLOY_HOOK}" > /dev/null
+          else
+            echo "VERCEL_DEPLOY_HOOK not set — skipping frontend deploy trigger."
+          fi
+
+      - name: Post-deploy health check (5 retries x 5s)
+        id: health
+        env:
+          HEALTH_URL: ${{ secrets.HEALTH_URL }}
+        run: |
+          if [ -z "${HEALTH_URL}" ]; then
+            echo "HEALTH_URL secret is not configured — skipping live health polling."
+            exit 0
+          fi
+
+          TARGET="${HEALTH_URL%/}/api/health"
+          echo "Polling ${TARGET}..."
+
+          for attempt in 1 2 3 4 5; do
+            BODY="$(curl --silent --show-error --max-time 5 -w "\n%{http_code}" "${TARGET}" || true)"
+            STATUS="$(echo "${BODY}" | tail -n1)"
+            CONTENT="$(echo "${BODY}" | sed '$d')"
+            echo "Attempt ${attempt}/5 -> HTTP ${STATUS}"
+
+            if [ "${STATUS}" = "200" ] && echo "${CONTENT}" | grep -q '"ok"'; then
+              echo "Health check passed."
+              exit 0
+            fi
+
+            if [ "${attempt}" -lt 5 ]; then
+              sleep 5
+            fi
+          done
+
+          echo "::error::Health check failed after 5 attempts against ${TARGET}"
+          exit 1
+
+      - name: Trigger automated rollback on health check failure
+        if: ${{ failure() && steps.health.outcome == 'failure' }}
+        env:
+          RENDER_ROLLBACK_HOOK: ${{ secrets.RENDER_ROLLBACK_HOOK }}
+          VERCEL_ROLLBACK: ${{ secrets.VERCEL_ROLLBACK }}
+        run: |
+          echo "::error::Post-deploy health check failed! Initiating automated rollback..."
+
+          if [ -n "${RENDER_ROLLBACK_HOOK}" ]; then
+            echo "Triggering Render rollback hook..."
+            curl --fail --silent --show-error -X POST "${RENDER_ROLLBACK_HOOK}" > /dev/null || \
+              echo "::error::Render rollback hook request failed — manual rollback required!"
+          else
+            echo "::warning::RENDER_ROLLBACK_HOOK secret not configured."
+          fi
+
+          if [ -n "${VERCEL_ROLLBACK}" ]; then
+            echo "Triggering Vercel rollback hook..."
+            curl --fail --silent --show-error -X POST "${VERCEL_ROLLBACK}" > /dev/null || \
+              echo "::error::Vercel rollback hook request failed — manual rollback required!"
+          else
+            echo "::warning::VERCEL_ROLLBACK secret not configured."
+          fi
+
+          exit 1

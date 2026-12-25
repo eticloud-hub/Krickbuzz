@@ -26,6 +26,10 @@ frontend/.env.local
 *.p12
 *.pfx
 
+# Database backups (NEVER commit)
+backups/
+*.sql.gz
+
 # Logs & OS files
 *.log
 npm-debug.log*

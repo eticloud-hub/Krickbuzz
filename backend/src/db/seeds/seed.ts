@@ -1,12 +1,13 @@
 import { pool } from "../pool.js";
 import { hashPassword } from "../../utils/password.js";
+import { logger } from "../../utils/logger.js";
 
 async function main(): Promise<void> {
   const email = process.env.ADMIN_EMAIL;
   const password = process.env.ADMIN_PASSWORD;
 
   if (!email || !password) {
-    console.error("ADMIN_EMAIL and ADMIN_PASSWORD must be set");
+    logger.error("ADMIN_EMAIL and ADMIN_PASSWORD must be set");
     process.exit(1);
   }
 
@@ -25,11 +26,11 @@ async function main(): Promise<void> {
      ON CONFLICT (id) DO UPDATE SET status = 'live', current_innings = 1, current_seq = 0, updated_at = NOW()`
   );
 
-  console.log("Seed completed successfully");
+  logger.info("Seed completed successfully");
   await pool.end();
 }
 
 main().catch((err) => {
-  console.error("Seed failed:", err);
+  logger.error({ err }, "Seed failed");
   process.exit(1);
 });
