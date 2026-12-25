@@ -1,0 +1,72 @@
+/**
+ * Krickbuzz Live semantic design tokens.
+ * All text/background pairings target WCAG AA contrast (>= 4.5:1 for normal text).
+ */
+
+:root {
+  /* Brand & Header */
+  --color-navy-header: #0f141e;
+  --color-navy-surface: #18202f;
+  --color-emerald: #00b14f;
+  --color-emerald-dark: #008a3d;
+  --color-emerald-text: #007532; /* 5.9:1 on #FFFFFF, 5.4:1 on #EAF6EF */
+  --color-mint-band: #eaf6ef;
+  --color-mint-border: #cde8d8;
+
+  /* Surfaces & Canvas */
+  --color-canvas: #ffffff;
+  --color-surface-subtle: #f6f7f9;
+  --color-surface-muted: #eef1f5;
+  --color-divider: #e5e7eb;
+  --color-divider-strong: #d1d5db;
+
+  /* Typography */
+  --color-text-primary: #111827; /* 17.7:1 on #FFFFFF */
+  --color-text-secondary: #6b7280; /* 4.83:1 on #FFFFFF, 4.54:1 on #F6F7F9 */
+  --color-text-on-navy: #ffffff;
+  --color-text-on-navy-muted: #cbd5e1; /* 12.1:1 on #0F141E */
+
+  /* Status & Semantic Badges */
+  --color-live-red: #e51937; /* 4.7:1 with #FFFFFF text */
+  --color-live-red-bg: #fdecef;
+  --color-info-teal: #2a9ec5;
+  --color-info-teal-text: #167291; /* 5.3:1 on #FFFFFF */
+  --color-info-teal-bg: #e8f5fa;
+  --color-warning-bg: #fef3c7;
+  --color-warning-text: #92400e; /* 6.8:1 on #FEF3C7 */
+
+  /* Ball Outcome Circles */
+  --color-ball-six: #00b14f;
+  --color-ball-six-text: #0f141e; /* 6.3:1 on #00B14F */
+  --color-ball-four: #2563eb;
+  --color-ball-four-text: #ffffff; /* 4.8:1 on #2563EB */
+  --color-ball-wicket: #e51937;
+  --color-ball-wicket-text: #ffffff; /* 4.7:1 on #E51937 */
+  --color-ball-neutral: #94a3b8;
+  --color-ball-neutral-text: #0f141e; /* 7.1:1 on #94A3B8 */
+
+  /* Countdown Chips */
+  --color-chip-green: #00a846;
+  --color-chip-green-text: #0f141e; /* 5.9:1 on #00A846 */
+  --color-chip-navy: #1d3557;
+  --color-chip-navy-text: #ffffff; /* 12.1:1 on #1D3557 */
+  --color-chip-gold: #d9a441;
+  --color-chip-gold-text: #0f141e; /* 7.9:1 on #D9A441 */
+
+  /* Layout & Radii */
+  --app-max-width: 1024px;
+  --header-height: 56px;
+  --bottom-nav-height: 64px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 9999px;
+
+  /* Focus */
+  --focus-ring-color: #008a3d;
+  --focus-ring-on-dark: #34d399;
+
+  /* Typography scale */
+  --font-sans: var(--font-plus-jakarta-sans), "Plus Jakarta Sans", "Inter",
+    system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
