@@ -17,6 +17,7 @@ import type {
 } from "@/types/contract";
 import {
   computeScoreboard,
+  normalizeBall,
   type ComputedScoreboard,
 } from "@/lib/utils/scoreboard";
 import type { WsConnectionStatus } from "@/lib/ws/socketClient";
@@ -105,7 +106,8 @@ export function matchReducer(
       if (action.balls.length === 0) return state;
       const nextMap = new Map(state.ballsBySeq);
       let nextLastSeq = state.lastSeq;
-      for (const ball of action.balls) {
+      for (const rawBall of action.balls) {
+        const ball = normalizeBall(rawBall);
         nextMap.set(ball.seq, ball);
         if (ball.seq > nextLastSeq) {
           nextLastSeq = ball.seq;
@@ -119,9 +121,11 @@ export function matchReducer(
       switch (frame.type) {
         case "ball": {
           const nextMap = new Map(state.ballsBySeq);
-          const { type: _type, replayed: _replayed, ...ball } = frame;
+          const { type: _type, replayed: _replayed, scoreboard: _sb, ...rawBall } = frame;
           void _type;
           void _replayed;
+          void _sb;
+          const ball = normalizeBall(rawBall);
           nextMap.set(ball.seq, ball);
           return {
             ...state,

@@ -46,7 +46,7 @@ export default function MoreMenuPage() {
     setPushBusy(true);
     try {
       const result = target
-        ? await subscribeToWicketPush(token)
+        ? await subscribeToWicketPush(token, "demo")
         : await unsubscribeFromWicketPush(token);
       if (!result.ok) {
         // Roll back on API/permission failure

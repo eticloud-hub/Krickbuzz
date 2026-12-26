@@ -144,6 +144,16 @@ export function ChatTab({ matchId, messages, onMessageSent }: ChatTabProps) {
 
   return (
     <div className="flex flex-col gap-3 p-3 sm:p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--color-mint-border)] bg-[var(--color-mint-band)] px-3 py-1 text-[11px] font-bold text-[var(--color-emerald-text)]">
+          <span
+            aria-hidden="true"
+            className="h-1.5 w-1.5 rounded-full bg-[var(--color-emerald-dark)]"
+          />
+          <span>AI-Moderated • 5 msg / 10s</span>
+        </span>
+      </div>
+
       {/* Message List */}
       <section
         aria-label="Live fan chat messages"

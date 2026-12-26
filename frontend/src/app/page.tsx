@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Newspaper,
   Play,
+  Sparkles,
   Trophy,
   TrendingUp,
   User,
@@ -13,7 +14,9 @@ import {
 import { AppHeader, BottomNav, LiveBadge } from "@/components/ui";
 import { EntityAvatar } from "@/components/ui/EntityAvatar";
 import { CricketWordmark } from "@/components/layout/CricketWordmark";
-import { MatchCard } from "@/components/matches/MatchCard";
+import { HomeLiveCarousel } from "@/components/matches/HomeLiveCarousel";
+import { HomeTopStrip } from "@/components/matches/HomeTopStrip";
+import { DEMO_MATCH } from "@/lib/mock/catalogData";
 import { catalogApi } from "@/lib/api/catalog";
 
 export default async function HomePage() {
@@ -44,37 +47,8 @@ export default async function HomePage() {
         }
       />
 
-      {/* Horizontal Top Match Strip */}
-      <section
-        aria-label="Today's featured matches"
-        className="on-dark border-b border-white/10 bg-[var(--color-navy-header)] px-3 pb-3 pt-1 sm:px-4"
-      >
-        <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-0.5">
-          <span className="shrink-0 rounded-full bg-[var(--color-emerald)] px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-[var(--color-navy-header)]">
-            Today
-          </span>
-          {feed.topMatches.map((m) => (
-            <Link
-              key={m.id}
-              href={`/matches/${m.id}`}
-              className="inline-flex shrink-0 items-center gap-2 rounded-full border border-white/15 bg-[var(--color-navy-surface)] px-3 py-1 text-[11px] font-semibold text-white transition-colors hover:border-[var(--color-emerald)]"
-            >
-              {m.status === "live" && (
-                <span
-                  aria-hidden="true"
-                  className="h-1.5 w-1.5 rounded-full bg-[var(--color-live-red)]"
-                />
-              )}
-              <span>{m.shortTitle ?? m.title}</span>
-              {m.id === "demo" && (
-                <span className="text-[9px] font-bold uppercase text-[var(--color-emerald)]">
-                  LIVE
-                </span>
-              )}
-            </Link>
-          ))}
-        </div>
-      </section>
+      {/* Dynamic Horizontal Top Match Strip (from GET /api/matches) */}
+      <HomeTopStrip />
 
       <main className="flex-1 space-y-5 py-4">
         {/* Live Matches Carousel (demo featured first) */}
@@ -94,12 +68,35 @@ export default async function HomePage() {
               <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
             </Link>
           </div>
-          <div className="no-scrollbar flex gap-3 overflow-x-auto px-3 pb-1 sm:px-4">
-            {feed.liveMatches.map((match) => (
-              <div key={match.id} className="w-[82vw] max-w-[330px] shrink-0">
-                <MatchCard match={match} />
+          <HomeLiveCarousel initialMatches={[DEMO_MATCH]} />
+
+          {/* Prominent Ask AI entry card */}
+          <div className="px-3 pt-1 sm:px-4">
+            <Link
+              href="/matches/demo?tab=ask"
+              className="on-dark group flex items-center justify-between gap-3 rounded-[var(--radius-lg)] border border-[var(--color-emerald)]/40 bg-[var(--color-navy-header)] px-4 py-3 text-white shadow-sm transition-colors hover:border-[var(--color-emerald)]"
+            >
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--color-emerald)] text-[var(--color-navy-header)]">
+                  <Sparkles className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <p className="flex items-center gap-2 text-sm font-extrabold text-white">
+                    <span>Ask AI</span>
+                    <span className="rounded-full bg-[var(--color-emerald)]/20 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-[var(--color-emerald)]">
+                      Live Match Q&amp;A
+                    </span>
+                  </p>
+                  <p className="truncate text-xs text-[var(--color-text-on-navy-muted)]">
+                    Ask grounded questions on scores, batters, bowlers &amp; run rate
+                  </p>
+                </div>
               </div>
-            ))}
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--color-emerald)] px-3 py-1.5 text-xs font-extrabold text-[var(--color-navy-header)] transition-transform group-hover:translate-x-0.5">
+                <span>Ask AI</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+            </Link>
           </div>
         </section>
 

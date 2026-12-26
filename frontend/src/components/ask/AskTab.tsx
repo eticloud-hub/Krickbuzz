@@ -313,17 +313,30 @@ export function AskTab({ matchId }: AskTabProps) {
                 <p className="text-xs font-extrabold text-[var(--color-text-primary)]">
                   {item.question}
                 </p>
-                {item.result.grounded ? (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[var(--color-mint-band)] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[var(--color-emerald-text)]">
-                    <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                    <span>AI Grounded</span>
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[var(--color-warning-bg)] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[var(--color-warning-text)]">
-                    <ShieldAlert className="h-3 w-3" aria-hidden="true" />
-                    <span>Refused</span>
-                  </span>
-                )}
+                <div className="flex items-center gap-1.5">
+                  {item.result.provider && (
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide ${
+                        item.result.provider === "gemini"
+                          ? "bg-[var(--color-navy-header)] text-[var(--color-emerald)]"
+                          : "bg-[var(--color-surface-subtle)] text-[var(--color-text-secondary)]"
+                      }`}
+                    >
+                      {item.result.provider === "gemini" ? "Gemini" : "Fallback"}
+                    </span>
+                  )}
+                  {item.result.grounded ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--color-mint-band)] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[var(--color-emerald-text)]">
+                      <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                      <span>AI Grounded</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--color-warning-bg)] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[var(--color-warning-text)]">
+                      <ShieldAlert className="h-3 w-3" aria-hidden="true" />
+                      <span>Refused</span>
+                    </span>
+                  )}
+                </div>
               </div>
               <p className="mt-2 text-xs leading-relaxed text-[var(--color-text-secondary)]">
                 {item.result.answer}

@@ -33,8 +33,8 @@ export default function SignupPage() {
     if (!email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       errors.email = "Enter a valid email address.";
     }
-    if (password.length < 6) {
-      errors.password = "Password must be at least 6 characters.";
+    if (password.length < 8) {
+      errors.password = "Password must be at least 8 characters.";
     }
     setFieldErrors(errors);
     return Object.keys(errors).length === 0;
@@ -132,7 +132,7 @@ export default function SignupPage() {
               autoComplete="new-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="At least 6 characters"
+              placeholder="At least 8 characters"
               className="h-11 w-full rounded-[var(--radius-md)] border border-[var(--color-divider-strong)] bg-[var(--color-surface-subtle)] px-3.5 pr-11 text-sm text-[var(--color-text-primary)] placeholder:text-[var(--color-text-secondary)]"
             />
             <button

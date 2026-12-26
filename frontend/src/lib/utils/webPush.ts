@@ -37,7 +37,8 @@ function isWebPushSupported(): boolean {
 }
 
 export async function subscribeToWicketPush(
-  token?: string | null
+  token?: string | null,
+  matchId = "demo"
 ): Promise<PushToggleResult> {
   if (typeof window === "undefined") {
     return {
@@ -51,8 +52,7 @@ export async function subscribeToWicketPush(
     return {
       ok: false,
       enabled: false,
-      message:
-        "Web Push requires HTTPS or localhost. Open via localhost:3000 to enable push alerts.",
+      message: "Requires HTTPS or localhost",
     };
   }
 
@@ -66,14 +66,18 @@ export async function subscribeToWicketPush(
 
   try {
     const permission = await Notification.requestPermission();
+    if (permission === "denied") {
+      return {
+        ok: false,
+        enabled: false,
+        message: "Blocked by browser — allow notifications in site settings",
+      };
+    }
     if (permission !== "granted") {
       return {
         ok: false,
         enabled: false,
-        message:
-          permission === "denied"
-            ? "Notifications are blocked in your browser settings. Please allow them to receive wicket alerts."
-            : "Notification permission was dismissed.",
+        message: "Notification permission was dismissed.",
       };
     }
 
@@ -85,21 +89,17 @@ export async function subscribeToWicketPush(
       const keyRes = await api.getVapidPublicKey(token);
       vapidKey = keyRes?.publicKey ?? keyRes?.vapidPublicKey ?? null;
     } catch (err) {
-      if (err instanceof ApiError && (err.status === 404 || err.status === 501 || err.status === 503)) {
+      if (err instanceof ApiError) {
         return {
           ok: false,
           enabled: false,
-          message:
-            "VAPID push keys aren't configured on the backend server yet.",
+          message: err.message,
         };
       }
       return {
         ok: false,
         enabled: false,
-        message:
-          err instanceof ApiError
-            ? `Could not fetch VAPID key: ${err.message}`
-            : "Unable to reach the push server. Check backend connectivity.",
+        message: "Unable to reach the push server. Check backend connectivity.",
       };
     }
 
@@ -107,8 +107,7 @@ export async function subscribeToWicketPush(
       return {
         ok: false,
         enabled: false,
-        message:
-          "VAPID public key is empty. Configure VAPID_PUBLIC_KEY in backend/.env.",
+        message: "Web Push VAPID keys not configured",
       };
     }
 
@@ -120,12 +119,12 @@ export async function subscribeToWicketPush(
         applicationServerKey: urlBase64ToUint8Array(vapidKey.trim()),
       }));
 
-    await api.subscribePush(subscription.toJSON(), token);
+    await api.subscribePush(matchId, subscription.toJSON(), token);
 
     return {
       ok: true,
       enabled: true,
-      message: "Wicket Web Push alerts enabled!",
+      message: "Subscribed to wicket alerts",
     };
   } catch (err) {
     return {
@@ -148,7 +147,7 @@ export async function unsubscribeFromWicketPush(
     return {
       ok: true,
       enabled: false,
-      message: "Wicket push alerts turned off.",
+      message: "Unsubscribed",
     };
   }
 
@@ -169,7 +168,7 @@ export async function unsubscribeFromWicketPush(
     return {
       ok: true,
       enabled: false,
-      message: "Wicket Web Push alerts turned off.",
+      message: "Unsubscribed",
     };
   } catch (err) {
     return {

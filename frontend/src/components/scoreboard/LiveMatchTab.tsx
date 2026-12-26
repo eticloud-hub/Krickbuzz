@@ -91,7 +91,7 @@ export function LiveMatchTab({
         >
           <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wide text-[var(--color-emerald-text)]">
             <Sparkles className="h-4 w-4" aria-hidden="true" />
-            <span>AI Innings {inningsSummary.innings} Summary</span>
+            <span>AI Innings {inningsSummary.innings} Summary (3 Highlights)</span>
           </div>
           <ul className="mt-2 space-y-1.5 text-xs text-[var(--color-text-primary)]">
             {inningsSummary.highlights.slice(0, 3).map((item, idx) => (
@@ -260,9 +260,14 @@ export function LiveMatchTab({
 
           {/* Recent Commentary Stream */}
           <section className="rounded-[var(--radius-lg)] border border-[var(--color-divider)] bg-[var(--color-canvas)] p-3.5">
-            <h2 className="mb-3 text-xs font-extrabold uppercase tracking-wide text-[var(--color-text-secondary)]">
-              Recent Commentary
-            </h2>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-xs font-extrabold uppercase tracking-wide text-[var(--color-text-secondary)]">
+                Recent Commentary
+              </h2>
+              <span className="rounded-full bg-[var(--color-mint-band)] px-2 py-0.5 text-[10px] font-bold text-[var(--color-emerald-text)]">
+                AI Commentary • Gemini / fallback
+              </span>
+            </div>
             <ul className="divide-y divide-[var(--color-divider)]">
               {recentCommentary.map((ball) => (
                 <li key={ball.seq} className="flex items-start gap-3 py-2.5 first:pt-0 last:pb-0">

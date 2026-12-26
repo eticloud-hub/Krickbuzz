@@ -211,18 +211,20 @@ export async function recordBall(matchId: string, input: RecordBallInput): Promi
 
     const scoreboard = await computeInningsScoreboard(matchId, input.innings, client);
 
+    const runsBatter = Number.isFinite(Number(input.runsBatter)) ? Number(input.runsBatter) : 0;
+    const runsExtra = Number.isFinite(Number(input.runsExtra)) ? Number(input.runsExtra) : 0;
     const ball: BallCommitted = {
-      seq: newSeq,
-      innings: input.innings,
-      over,
-      ballInOver,
-      isLegal,
+      seq: Number(newSeq),
+      innings: Number(input.innings),
+      over: Number(over),
+      ballInOver: Number(ballInOver),
+      isLegal: Boolean(isLegal),
       batter: input.batter,
       bowler: input.bowler,
-      runsBatter: input.runsBatter,
-      runsExtra: input.runsExtra,
+      runsBatter,
+      runsExtra,
       extraType: input.extraType,
-      isWicket: input.isWicket,
+      isWicket: Boolean(input.isWicket),
       wicketType: input.wicketType,
       scoreboard,
     };
@@ -230,25 +232,29 @@ export async function recordBall(matchId: string, input: RecordBallInput): Promi
     onBallCommitted?.(matchId, ball);
 
     // Publish ball event to websocket subscribers.
+    const createdAtRaw = insertResult.rows[0].created_at;
     const wsEvent: WsEvent = {
       type: "ball",
       replayed: false,
       matchId,
-      seq: newSeq,
-      innings: input.innings,
-      over,
-      ballInOver,
+      seq: Number(newSeq),
+      innings: Number(input.innings),
+      over: Number(over),
+      ballInOver: Number(ballInOver),
       batter: input.batter,
       bowler: input.bowler,
-      runsBatter: input.runsBatter,
-      runsExtra: input.runsExtra,
+      runsBatter,
+      runsExtra,
       extraType: input.extraType,
-      isLegal,
-      isWicket: input.isWicket,
+      isLegal: Boolean(isLegal),
+      isWicket: Boolean(input.isWicket),
       wicketType: input.wicketType,
       commentary: input.commentary,
       scoreboard,
-      createdAt: insertResult.rows[0].created_at,
+      createdAt:
+        createdAtRaw instanceof Date
+          ? createdAtRaw.toISOString()
+          : String(createdAtRaw ?? new Date().toISOString()),
     };
     const fanoutStartNs = process.hrtime.bigint();
     wsHub.publish(wsEvent);
@@ -268,7 +274,9 @@ export async function recordBall(matchId: string, input: RecordBallInput): Promi
     );
 
     // Invalidate caches on new ball
+    void cache.invalidate(`balls:${matchId}:since0:v2`);
     void cache.invalidate(`balls:${matchId}:since0`);
+    void cache.invalidate("matches:all:v2");
     void cache.invalidate("matches:all");
 
     await client.query("COMMIT");

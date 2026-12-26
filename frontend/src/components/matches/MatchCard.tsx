@@ -81,11 +81,11 @@ export function MatchCard({ match }: MatchCardProps) {
           )}
           {match.id === "demo" || match.source === "simulator" ? (
             <span className="rounded-full border border-[var(--color-mint-border)] bg-[var(--color-mint-band)] px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-[var(--color-emerald-text)]">
-              LIVE SIMULATOR • 3s
+              LIVE DEMO SIMULATOR • 3s
             </span>
           ) : match.source === "live_api" ? (
             <span className="rounded-full bg-[var(--color-navy-header)] px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-[var(--color-emerald)]">
-              REAL LIVE FEED
+              LIVE FEED • CricketData
             </span>
           ) : null}
         </div>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Ball } from "@/types/contract";
-import { computeScoreboard, formatOvers } from "./scoreboard";
+import { computeScoreboard, formatOvers, normalizeBall } from "./scoreboard";
 
 function makeBall(overrides: Partial<Ball> & { seq: number }): Ball {
   return {
@@ -227,5 +227,61 @@ describe("computeScoreboard", () => {
     expect(result.lastTenBalls[9]?.seq).toBe(13);
 
     expect(formatOvers(11)).toBe("1.5");
+  });
+
+  it("normalizes snake_case REST rows and never produces NaN", () => {
+    const rawSnake = [
+      {
+        match_id: "demo",
+        seq: "1",
+        innings: 1,
+        over: 1,
+        ball_in_over: "1",
+        batter: "V. Kohli",
+        bowler: "M. Starc",
+        runs_batter: "4",
+        runs_extra: 0,
+        extra_type: "none",
+        is_legal: true,
+        is_wicket: false,
+        wicket_type: null,
+        commentary: "Cracked through cover!",
+        created_at: "2026-12-26T10:00:00.000Z",
+      },
+      {
+        match_id: "demo",
+        seq: 2,
+        innings: 1,
+        over: 1,
+        ball_in_over: 2,
+        batter: "V. Kohli",
+        bowler: "M. Starc",
+        runs_batter: undefined,
+        runs_extra: "1",
+        extra_type: "wide",
+        is_legal: false,
+        is_wicket: false,
+        wicket_type: null,
+        commentary: null,
+        created_at: "2026-12-26T10:00:03.000Z",
+      },
+    ];
+
+    const normalized = rawSnake.map(normalizeBall);
+    expect(normalized[0]?.runsBatter).toBe(4);
+    expect(normalized[0]?.ballInOver).toBe(1);
+    expect(normalized[1]?.runsBatter).toBe(0);
+    expect(normalized[1]?.runsExtra).toBe(1);
+
+    const sb = computeScoreboard(normalized);
+    expect(sb.runs).toBe(5);
+    expect(sb.wickets).toBe(0);
+    expect(sb.legalBalls).toBe(1);
+    expect(sb.overs).toBe("0.1");
+    expect(sb.runRate).toBe(30);
+    expect(Number.isNaN(sb.runs)).toBe(false);
+    expect(Number.isNaN(sb.runRate)).toBe(false);
+    expect(sb.battingCard[0]?.strikeRate).toBe(400);
+    expect(sb.bowlingCard[0]?.economy).toBe(30);
   });
 });

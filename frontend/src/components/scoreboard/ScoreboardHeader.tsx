@@ -51,10 +51,18 @@ export function ScoreboardHeader({
   onGenerateSummary,
 }: ScoreboardHeaderProps) {
   const pill = getStatusPill(connectionStatus);
-  const target = match.target;
+  const safeRuns = Number.isFinite(scoreboard.runs) ? scoreboard.runs : 0;
+  const safeWickets = Number.isFinite(scoreboard.wickets) ? scoreboard.wickets : 0;
+  const safeLegalBalls = Number.isFinite(scoreboard.legalBalls)
+    ? scoreboard.legalBalls
+    : 0;
+  const target =
+    typeof match.target === "number" && Number.isFinite(match.target)
+      ? match.target
+      : undefined;
   const remainingRuns =
-    target !== undefined ? Math.max(0, target - scoreboard.runs) : null;
-  const remainingBalls = Math.max(0, 120 - scoreboard.legalBalls);
+    target !== undefined ? Math.max(0, target - safeRuns) : null;
+  const remainingBalls = Math.max(0, 120 - safeLegalBalls);
 
   const chaseText =
     match.status === "completed"
@@ -101,7 +109,7 @@ export function ScoreboardHeader({
               >
                 <Sparkles className="h-3 w-3" aria-hidden="true" />
                 <span>
-                  {generatingSummary ? "Generating..." : "Generate Summary"}
+                  {generatingSummary ? "Generating..." : "Generate AI Summary"}
                 </span>
               </button>
             )}
@@ -137,14 +145,14 @@ export function ScoreboardHeader({
               </p>
               <p className="tabular-nums flex items-baseline text-lg font-extrabold leading-tight sm:text-2xl">
                 <span aria-live="polite" aria-atomic="true">
-                  {scoreboard.runs}
+                  {safeRuns}
                 </span>
                 <span aria-hidden="true">/</span>
                 <span aria-live="assertive" aria-atomic="true">
-                  {scoreboard.wickets}
+                  {safeWickets}
                 </span>
                 <span className="sr-only">
-                  runs for {scoreboard.wickets} wickets
+                  runs for {safeWickets} wickets
                 </span>
               </p>
             </div>

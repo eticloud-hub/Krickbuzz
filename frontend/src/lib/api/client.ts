@@ -119,6 +119,19 @@ function mapStatusToError(
 function extractErrorMessage(payload: unknown): string | undefined {
   if (!payload || typeof payload !== "object") return undefined;
   const record = payload as Record<string, unknown>;
+  if (Array.isArray(record.details) && record.details.length > 0) {
+    const first = record.details[0];
+    if (first && typeof first === "object") {
+      const detail = first as Record<string, unknown>;
+      const field =
+        typeof detail.field === "string" && detail.field.trim()
+          ? `${detail.field}: `
+          : "";
+      if (typeof detail.message === "string" && detail.message.trim()) {
+        return `${field}${detail.message}`;
+      }
+    }
+  }
   if (typeof record.message === "string" && record.message.trim()) {
     return record.message;
   }
@@ -289,10 +302,14 @@ export const api = {
       token,
     }),
 
-  subscribePush: (subscription: PushSubscriptionJSON, token?: string | null) =>
+  subscribePush: (
+    matchId: string,
+    subscription: PushSubscriptionJSON,
+    token?: string | null
+  ) =>
     apiRequest<PushSubscribeResponse>("/api/push/subscribe", {
       method: "POST",
-      body: subscription,
+      body: { matchId, subscription },
       token,
     }),
 

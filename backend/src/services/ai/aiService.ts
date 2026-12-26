@@ -6,6 +6,8 @@ import { computeScoreboard } from "../scoreboard.js";
 import { logger } from "../../utils/logger.js";
 import { withSpan } from "../../config/telemetry.js";
 
+export type AiProvider = "gemini" | "fallback";
+
 const PROFANITY_REGEX = /\b(fuck|shit|bitch|asshole|bastard|slur|nigger|faggot|cunt|dick|pussy)\b/i;
 
 function hasKey(): boolean {
@@ -15,6 +17,49 @@ function hasKey(): boolean {
 function getClient(): GoogleGenAI | null {
   if (!hasKey()) return null;
   return new GoogleGenAI({ apiKey: env.GEMINI_API_KEY });
+}
+
+function extractAiErrorDetails(err: unknown): { errorMessage: string; errorStatus: number | string | null } {
+  if (!err || typeof err !== "object") {
+    return { errorMessage: String(err), errorStatus: null };
+  }
+  const rec = err as Record<string, unknown>;
+  const errorStatus =
+    typeof rec.status === "number" || typeof rec.status === "string"
+      ? rec.status
+      : typeof rec.statusCode === "number" || typeof rec.statusCode === "string"
+        ? rec.statusCode
+        : typeof rec.code === "number" || typeof rec.code === "string"
+          ? rec.code
+          : null;
+  const errorMessage =
+    typeof rec.message === "string" && rec.message.trim()
+      ? rec.message
+      : String(err);
+  return { errorMessage, errorStatus };
+}
+
+function logAiSuccess(op: string, extra?: Record<string, unknown>): void {
+  logger.info(
+    { ai_provider: "gemini", model: env.LLM_MODEL, op, ...extra },
+    "Gemini AI call succeeded"
+  );
+}
+
+function logAiFallback(op: string, err: unknown, extra?: Record<string, unknown>): void {
+  const { errorMessage, errorStatus } = extractAiErrorDetails(err);
+  logger.warn(
+    {
+      event: "llm_fallback",
+      ai_provider: "fallback",
+      model: env.LLM_MODEL,
+      op,
+      errorMessage,
+      errorStatus,
+      ...extra,
+    },
+    "LLM fallback triggered"
+  );
 }
 
 async function withAbortTimeout<T>(
@@ -39,12 +84,15 @@ async function withAbortTimeout<T>(
   }
 }
 
-export async function moderateChat(text: string): Promise<{ allowed: boolean; reason: string }> {
+export async function moderateChat(text: string): Promise<{ allowed: boolean; reason: string; provider: AiProvider }> {
   if (PROFANITY_REGEX.test(text)) {
-    return { allowed: false, reason: "Profanity detected" };
+    return { allowed: false, reason: "Profanity detected", provider: "fallback" };
   }
   const client = getClient();
-  if (!client) return { allowed: true, reason: "no-key" };
+  if (!client) {
+    logAiFallback("moderateChat", new Error("GEMINI_API_KEY missing"));
+    return { allowed: true, reason: "no-key", provider: "fallback" };
+  }
 
   try {
     const response = await withAbortTimeout(2500, (abortSignal) =>
@@ -57,16 +105,30 @@ export async function moderateChat(text: string): Promise<{ allowed: boolean; re
     const raw = (response.text ?? "").trim();
     const parsed = JSON.parse(raw) as { allowed?: boolean; reason?: string };
     if (typeof parsed.allowed === "boolean") {
-      return { allowed: parsed.allowed, reason: parsed.reason ?? "" };
+      logAiSuccess("moderateChat");
+      return { allowed: parsed.allowed, reason: parsed.reason ?? "", provider: "gemini" };
     }
-    return { allowed: true, reason: "fallback" };
+    logAiFallback("moderateChat", new Error("Invalid moderation JSON response"));
+    return { allowed: true, reason: "fallback", provider: "fallback" };
   } catch (err) {
-    logger.warn({ event: "llm_fallback", err, op: "moderateChat" }, "LLM moderation fallback");
-    return { allowed: true, reason: "fallback" };
+    logAiFallback("moderateChat", err);
+    return { allowed: true, reason: "fallback", provider: "fallback" };
   }
 }
 
-export async function generateBallCommentary(matchId: string, ball: { seq: number; batter: string; bowler: string; runsBatter: number; runsExtra: number; extraType: string; isWicket: boolean; wicketType: string | null }): Promise<void> {
+export async function generateBallCommentary(
+  matchId: string,
+  ball: {
+    seq: number;
+    batter: string;
+    bowler: string;
+    runsBatter: number;
+    runsExtra: number;
+    extraType: string;
+    isWicket: boolean;
+    wicketType: string | null;
+  }
+): Promise<void> {
   const seq = ball.seq;
 
   let commentary: string;
@@ -81,13 +143,19 @@ export async function generateBallCommentary(matchId: string, ball: { seq: numbe
         })
       );
       const text = (response.text ?? "").trim().slice(0, 140);
-      commentary = text.length > 0 ? text : deterministicCommentary(ball);
+      if (text.length > 0) {
+        commentary = text;
+        logAiSuccess("commentary", { matchId, seq });
+      } else {
+        logAiFallback("commentary", new Error("Empty commentary response"), { matchId, seq });
+        commentary = deterministicCommentary(ball);
+      }
     } catch (err) {
-      logger.warn({ event: "llm_fallback", err, matchId, seq, op: "commentary" }, "LLM commentary fallback");
+      logAiFallback("commentary", err, { matchId, seq });
       commentary = deterministicCommentary(ball);
     }
   } else {
-    logger.info({ event: "llm_fallback", matchId, seq, op: "commentary", reason: "no-key" }, "Using deterministic commentary");
+    logAiFallback("commentary", new Error("GEMINI_API_KEY missing"), { matchId, seq });
     commentary = deterministicCommentary(ball);
   }
 
@@ -104,7 +172,15 @@ export async function generateBallCommentary(matchId: string, ball: { seq: numbe
   }
 }
 
-function deterministicCommentary(ball: { batter: string; bowler: string; runsBatter: number; runsExtra: number; extraType: string; isWicket: boolean; wicketType: string | null }): string {
+function deterministicCommentary(ball: {
+  batter: string;
+  bowler: string;
+  runsBatter: number;
+  runsExtra: number;
+  extraType: string;
+  isWicket: boolean;
+  wicketType: string | null;
+}): string {
   if (ball.isWicket) return `${ball.bowler} gets ${ball.batter} out (${ball.wicketType ?? "wicket"})!`;
   const total = ball.runsBatter + ball.runsExtra;
   if (ball.extraType !== "none") return `${ball.extraType.replace("_", " ")} - ${ball.batter} gets ${ball.runsExtra} extra.`;
@@ -114,15 +190,19 @@ function deterministicCommentary(ball: { batter: string; bowler: string; runsBat
   return `${ball.batter} takes ${total} off ${ball.bowler}.`;
 }
 
-export async function askTheMatch(matchId: string, question: string): Promise<{ answer: string; grounded: boolean }> {
+export async function askTheMatch(
+  matchId: string,
+  question: string
+): Promise<{ answer: string; grounded: boolean; provider: AiProvider }> {
   return withSpan("askTheMatch", { "match.id": matchId }, async (span) => {
     const factPack = await buildFactPack(matchId);
 
     if (!hasKey()) {
+      logAiFallback("askTheMatch", new Error("GEMINI_API_KEY missing"), { matchId });
       const res = deterministicAsk(question, factPack);
       span.setAttribute("ai.grounded", res.grounded);
-      span.setAttribute("ai.fallback", true);
-      return res;
+      span.setAttribute("ai.provider", "fallback");
+      return { ...res, provider: "fallback" };
     }
 
     try {
@@ -130,15 +210,30 @@ export async function askTheMatch(matchId: string, question: string): Promise<{ 
       const response = await withAbortTimeout(6000, (abortSignal) =>
         client.models.generateContent({
           model: env.LLM_MODEL,
-          contents: `You are a cricket match analyst. Answer ONLY from the provided JSON fact pack. If the question cannot be answered from the data, return JSON {"supported": false, "answer": "The stored match data does not contain that information."}. Otherwise return JSON {"supported": true, "answer": "<answer>"}. Fact pack: ${JSON.stringify(factPack)}. Question: ${JSON.stringify(question)}`,
+          contents: [
+            "You are a cricket match analyst for Krickbuzz Live.",
+            "Answer ONLY from the provided JSON fact pack.",
+            "You MAY answer questions about the current match (scoreboard, batters, bowlers, overs, lastBalls) AND questions about other matches in liveMatches or upcomingMatches (e.g., 'What is the next match?' or 'Which live matches are happening?').",
+            "Refuse questions about weather, pitch reports, injuries, future match predictions, or anything not present in the fact pack.",
+            'If unsupported, return JSON {"supported": false, "answer": "The stored match data does not contain that information."}.',
+            'Otherwise return JSON {"supported": true, "answer": "<concise answer>"}.',
+            `Fact pack: ${JSON.stringify(factPack)}.`,
+            `Question: ${JSON.stringify(question)}`,
+          ].join(" "),
           config: { temperature: 0, responseMimeType: "application/json", abortSignal },
         })
       );
       const raw = (response.text ?? "").trim();
       const parsed = JSON.parse(raw) as { supported?: boolean; answer?: string };
       if (!parsed.supported) {
+        logAiSuccess("askTheMatch", { matchId, grounded: false });
         span.setAttribute("ai.grounded", false);
-        return { answer: parsed.answer ?? "The stored match data does not contain that information.", grounded: false };
+        span.setAttribute("ai.provider", "gemini");
+        return {
+          answer: parsed.answer ?? "The stored match data does not contain that information.",
+          grounded: false,
+          provider: "gemini",
+        };
       }
       const answer = parsed.answer ?? "";
       // Numeric post-check: verify standalone numbers exist in fact pack.
@@ -149,20 +244,41 @@ export async function askTheMatch(matchId: string, question: string): Promise<{ 
       const answerNums = answer.match(/\b\d+\b/g) ?? [];
       for (const n of answerNums) {
         if (!factNumbers.has(n) && Number(n) > 12) {
+          logAiSuccess("askTheMatch", { matchId, grounded: false, rejectedUnverifiedNumber: n });
           span.setAttribute("ai.grounded", false);
-          return { answer: "The stored match data does not contain that information.", grounded: false };
+          span.setAttribute("ai.provider", "gemini");
+          return {
+            answer: "The stored match data does not contain that information.",
+            grounded: false,
+            provider: "gemini",
+          };
         }
       }
+      logAiSuccess("askTheMatch", { matchId, grounded: true });
       span.setAttribute("ai.grounded", true);
-      return { answer, grounded: true };
+      span.setAttribute("ai.provider", "gemini");
+      return { answer, grounded: true, provider: "gemini" };
     } catch (err) {
-      logger.warn({ event: "llm_fallback", err, matchId, op: "askTheMatch" }, "LLM ask fallback");
+      logAiFallback("askTheMatch", err, { matchId });
       const res = deterministicAsk(question, factPack);
       span.setAttribute("ai.grounded", res.grounded);
-      span.setAttribute("ai.fallback", true);
-      return res;
+      span.setAttribute("ai.provider", "fallback");
+      return { ...res, provider: "fallback" };
     }
   });
+}
+
+interface MatchScheduleFact {
+  id: string;
+  title: string;
+  teamA: string;
+  teamB: string;
+  status: string;
+  source: string;
+  matchType: string | null;
+  venue: string | null;
+  dateTimeGMT: string | null;
+  statusText: string | null;
 }
 
 interface FactPack {
@@ -171,24 +287,65 @@ interface FactPack {
   topBowlers: Array<{ name: string; wickets: number }>;
   overTotals: Array<{ over: number; runs: number }>;
   lastBalls: Array<{ seq: number; batter: string; bowler: string; runs: number; wicket: boolean }>;
+  liveMatches: MatchScheduleFact[];
+  upcomingMatches: MatchScheduleFact[];
+}
+
+function mapScheduleRow(row: Record<string, unknown>): MatchScheduleFact {
+  return {
+    id: String(row.id ?? ""),
+    title: String(row.title ?? ""),
+    teamA: String(row.team_a ?? ""),
+    teamB: String(row.team_b ?? ""),
+    status: String(row.status ?? ""),
+    source: String(row.source ?? "simulator"),
+    matchType: typeof row.match_type === "string" ? row.match_type : null,
+    venue: typeof row.venue === "string" ? row.venue : null,
+    dateTimeGMT:
+      row.date_time_gmt instanceof Date
+        ? row.date_time_gmt.toISOString()
+        : typeof row.date_time_gmt === "string"
+          ? row.date_time_gmt
+          : null,
+    statusText: typeof row.status_text === "string" ? row.status_text : null,
+  };
 }
 
 async function buildFactPack(matchId: string): Promise<FactPack> {
-  const ballsRes = await pool.query(
-    "SELECT seq, innings, over, batter, bowler, runs_batter, runs_extra, is_wicket FROM balls WHERE match_id = $1 ORDER BY seq ASC",
-    [matchId]
-  );
+  const [ballsRes, liveRes, upcomingRes] = await Promise.all([
+    pool.query(
+      "SELECT seq, innings, over, batter, bowler, runs_batter, runs_extra, extra_type, is_legal, is_wicket FROM balls WHERE match_id = $1 ORDER BY seq ASC",
+      [matchId]
+    ),
+    pool.query(
+      `SELECT id, title, team_a, team_b, status, source, match_type, venue, date_time_gmt, status_text
+       FROM matches
+       WHERE status = 'live'
+       ORDER BY CASE WHEN id = 'demo' THEN 0 WHEN source = 'live_api' THEN 1 ELSE 2 END ASC,
+                updated_at DESC
+       LIMIT 10`
+    ),
+    pool.query(
+      `SELECT id, title, team_a, team_b, status, source, match_type, venue, date_time_gmt, status_text
+       FROM matches
+       WHERE status = 'upcoming'
+         AND date_time_gmt >= NOW() - INTERVAL '6 hours'
+       ORDER BY date_time_gmt ASC
+       LIMIT 10`
+    ),
+  ]);
+
   const balls = ballsRes.rows;
   const recordBalls = balls.map((b) => ({
     runs_batter: Number(b.runs_batter),
     runs_extra: Number(b.runs_extra),
-    extra_type: "none",
-    is_legal: true,
+    extra_type: String(b.extra_type ?? "none"),
+    is_legal: Boolean(b.is_legal),
     is_wicket: Boolean(b.is_wicket),
   }));
   const sb = computeScoreboard(recordBalls);
 
-  // top batters
+  // top batters & bowlers
   const batterMap = new Map<string, number>();
   const bowlerMap = new Map<string, number>();
   for (const b of balls) {
@@ -229,13 +386,37 @@ async function buildFactPack(matchId: string): Promise<FactPack> {
     topBowlers,
     overTotals,
     lastBalls,
+    liveMatches: liveRes.rows.map((r) => mapScheduleRow(r as Record<string, unknown>)),
+    upcomingMatches: upcomingRes.rows.map((r) => mapScheduleRow(r as Record<string, unknown>)),
   };
 }
 
 function deterministicAsk(question: string, factPack: FactPack): { answer: string; grounded: boolean } {
   const q = question.toLowerCase();
-  if (/weather|pitch|injur|predict/.test(q)) {
+  if (/weather|pitch|injur|predict|who will win|odds/.test(q)) {
     return { answer: "The stored match data does not contain that information.", grounded: false };
+  }
+  if (/next match|upcoming match|upcoming fixture|schedule/.test(q)) {
+    const next = factPack.upcomingMatches[0];
+    if (!next) {
+      return { answer: "There are no upcoming matches stored right now.", grounded: true };
+    }
+    const when = next.dateTimeGMT ? ` at ${next.dateTimeGMT}` : "";
+    const where = next.venue ? ` (${next.venue})` : "";
+    return {
+      answer: `Next match: ${next.title}${where}${when}.`,
+      grounded: true,
+    };
+  }
+  if (/live match|happening now|ongoing match|which match/.test(q)) {
+    if (factPack.liveMatches.length === 0) {
+      return { answer: "No live matches are currently stored.", grounded: true };
+    }
+    const titles = factPack.liveMatches.slice(0, 5).map((m) => m.title).join(", ");
+    return {
+      answer: `Live matches right now: ${titles}.`,
+      grounded: true,
+    };
   }
   if (/top scorer|most runs|highest scorer/.test(q)) {
     const top = factPack.topBatters[0];
@@ -281,10 +462,15 @@ export async function generateInningsSummary(matchId: string, innings: number): 
       const parsed = JSON.parse(raw) as { highlights?: string[] };
       if (Array.isArray(parsed.highlights) && parsed.highlights.length > 0) {
         highlights.splice(0, highlights.length, ...parsed.highlights.slice(0, 3));
+        logAiSuccess("inningsSummary", { matchId, innings });
+      } else {
+        logAiFallback("inningsSummary", new Error("Empty highlights array"), { matchId, innings });
       }
-    } catch {
-      // keep deterministic
+    } catch (err) {
+      logAiFallback("inningsSummary", err, { matchId, innings });
     }
+  } else {
+    logAiFallback("inningsSummary", new Error("GEMINI_API_KEY missing"), { matchId, innings });
   }
 
   try {

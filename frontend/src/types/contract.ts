@@ -3,7 +3,7 @@
  * Single source of truth shared across frontend clients, store, and UI.
  */
 
-export type UserRole = "user" | "admin";
+export type UserRole = "fan" | "user" | "admin";
 
 export interface AuthUser {
   id: string;
@@ -212,6 +212,7 @@ export interface AskRequest {
 export interface AskResponse {
   answer: string;
   grounded: boolean;
+  provider?: "gemini" | "fallback";
 }
 
 export interface SimulateResponse {

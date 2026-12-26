@@ -362,11 +362,58 @@ function normalizeTeamField(
   return { name: fallbackName, shortName: fallbackName.slice(0, 3).toUpperCase() };
 }
 
+function formatCricScore(rawScore: unknown): Array<{ r?: number; w?: number; o?: number; inning?: string }> {
+  if (!Array.isArray(rawScore)) return [];
+  return rawScore.filter((s): s is { r?: number; w?: number; o?: number; inning?: string } => Boolean(s && typeof s === "object"));
+}
+
+function findTeamScore(
+  teamName: string,
+  scores: Array<{ r?: number; w?: number; o?: number; inning?: string }>
+): { score?: string; overs?: string } {
+  const lower = teamName.toLowerCase();
+  const match = scores.find((s) => typeof s.inning === "string" && s.inning.toLowerCase().includes(lower));
+  if (!match || typeof match.r !== "number" || typeof match.w !== "number") return {};
+  return {
+    score: `${match.r}/${match.w}`,
+    overs: typeof match.o === "number" ? String(match.o) : undefined,
+  };
+}
+
+function normalizeMatchFormat(rawType: unknown): CatalogMatch["format"] {
+  if (typeof rawType !== "string") return undefined;
+  const upper = rawType.toUpperCase();
+  if (upper.includes("T20")) return "T20";
+  if (upper.includes("ODI")) return "ODI";
+  if (upper.includes("TEST")) return "TEST";
+  if (upper.includes("T10")) return "T10";
+  return undefined;
+}
+
+function isPlaceholderTeamName(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return !lower || lower === "tbc" || lower === "tbd";
+}
+
+function buildCompactShortTitle(teamA: { name: string; shortName: string }, teamB: { name: string; shortName: string }): string {
+  const abbreviate = (t: { name: string; shortName: string }) => {
+    const words = t.name.trim().split(/\s+/);
+    if (words.length >= 2 && words[words.length - 1]!.toLowerCase() === "women") {
+      return `${words[0]!.slice(0, 3).toUpperCase()}-W`;
+    }
+    return t.shortName.slice(0, 4).toUpperCase();
+  };
+  return `${abbreviate(teamA)} vs ${abbreviate(teamB)}`;
+}
+
 export function mergeWithDemoMatch(apiMatches: MatchSummary[]): CatalogMatch[] {
   const byId = new Map<string, CatalogMatch>();
+  const nowMs = Date.now();
 
   // Always seed the guaranteed demo simulator match first
   byId.set(DEMO_MATCH.id, { ...DEMO_MATCH, source: "simulator" });
+
+  let hasLiveApiMatches = false;
 
   for (const rawEntry of apiMatches) {
     const raw = rawEntry as unknown as Record<string, unknown>;
@@ -380,14 +427,51 @@ export function mergeWithDemoMatch(apiMatches: MatchSummary[]): CatalogMatch[] {
           ? "simulator"
           : undefined;
 
-    const teamA = normalizeTeamField(
+    if (source === "live_api") {
+      hasLiveApiMatches = true;
+    }
+
+    const baseTeamA = normalizeTeamField(
       raw.teamA ?? raw.team_a,
       id === DEMO_MATCH.id ? DEMO_MATCH.teamA.name : "Team A"
     );
-    const teamB = normalizeTeamField(
+    const baseTeamB = normalizeTeamField(
       raw.teamB ?? raw.team_b,
       id === DEMO_MATCH.id ? DEMO_MATCH.teamB.name : "Team B"
     );
+
+    if (
+      id !== DEMO_MATCH.id &&
+      source === "live_api" &&
+      (isPlaceholderTeamName(baseTeamA.name) || isPlaceholderTeamName(baseTeamB.name))
+    ) {
+      continue;
+    }
+
+    const parsedScores = formatCricScore(raw.score);
+    const hasScore = parsedScores.length > 0;
+    const scoreA = hasScore ? findTeamScore(baseTeamA.name, parsedScores) : {};
+    const scoreB = hasScore ? findTeamScore(baseTeamB.name, parsedScores) : {};
+    const teamA = { ...baseTeamA, ...(scoreA.score ? scoreA : {}) };
+    const teamB = { ...baseTeamB, ...(scoreB.score ? scoreB : {}) };
+
+    const startTime =
+      typeof raw.startTime === "string"
+        ? raw.startTime
+        : typeof raw.date_time_gmt === "string"
+          ? raw.date_time_gmt
+          : undefined;
+
+    const statusText =
+      typeof raw.statusText === "string"
+        ? raw.statusText
+        : typeof raw.status_text === "string"
+          ? raw.status_text
+          : undefined;
+
+    const venue = typeof raw.venue === "string" ? raw.venue : undefined;
+    const format = normalizeMatchFormat(raw.format ?? raw.match_type);
+    const matchStarted = Boolean(raw.match_started);
 
     if (id === DEMO_MATCH.id) {
       byId.set(DEMO_MATCH.id, {
@@ -405,6 +489,20 @@ export function mergeWithDemoMatch(apiMatches: MatchSummary[]): CatalogMatch[] {
         raw.status === "upcoming" || raw.status === "completed" || raw.status === "abandoned"
           ? raw.status
           : "live";
+
+      // Skip past scoreless live_api rows
+      if (source === "live_api" && startTime && !hasScore) {
+        const ms = Date.parse(startTime);
+        if (!Number.isNaN(ms) && ms < nowMs) continue;
+      }
+
+      // Skip live_api rows marked upcoming with no future date
+      if (source === "live_api" && normalizedStatus === "upcoming") {
+        if (!startTime) continue;
+        const ms = Date.parse(startTime);
+        if (Number.isNaN(ms) || ms <= nowMs) continue;
+      }
+
       byId.set(id, {
         ...rawEntry,
         id,
@@ -412,29 +510,67 @@ export function mergeWithDemoMatch(apiMatches: MatchSummary[]): CatalogMatch[] {
           typeof raw.title === "string" && raw.title
             ? raw.title
             : `${teamA.name} vs ${teamB.name}`,
+        shortTitle:
+          typeof raw.shortTitle === "string" && raw.shortTitle
+            ? raw.shortTitle
+            : buildCompactShortTitle(teamA, teamB),
         status: normalizedStatus,
         source,
+        format,
+        venue,
+        startTime,
+        statusText,
         category: "international",
         teamA,
         teamB,
+        ...(normalizedStatus === "live" && source === "live_api" && matchStarted && hasScore
+          ? { currentInnings: rawEntry.currentInnings ?? 1 }
+          : {}),
       });
     }
   }
 
-  for (const mock of CATALOG_MATCHES) {
-    if (!byId.has(mock.id)) {
-      byId.set(mock.id, mock);
+  // Only include mock fixtures when NO real CricketData live_api matches exist
+  if (!hasLiveApiMatches) {
+    for (const mock of CATALOG_MATCHES) {
+      if (!byId.has(mock.id)) {
+        byId.set(mock.id, mock);
+      }
     }
   }
 
   const all = Array.from(byId.values());
-  // Keep demo pinned to the very top, followed by real live_api feeds
   return all.sort((a, b) => {
+    // 1. Always pin demo first
     if (a.id === "demo") return -1;
     if (b.id === "demo") return 1;
-    const aLiveApi = a.source === "live_api" ? 0 : 1;
-    const bLiveApi = b.source === "live_api" ? 0 : 1;
-    return aLiveApi - bLiveApi;
+    // 2. Real live_api scored live matches next, then upcoming soonest-first, then completed
+    const aHasScore = Boolean(a.teamA.score || a.teamB.score);
+    const bHasScore = Boolean(b.teamA.score || b.teamB.score);
+    const aRank =
+      a.status === "live" && a.source === "live_api" && aHasScore
+        ? 0
+        : a.status === "live"
+          ? 1
+          : a.status === "upcoming"
+            ? 2
+            : 3;
+    const bRank =
+      b.status === "live" && b.source === "live_api" && bHasScore
+        ? 0
+        : b.status === "live"
+          ? 1
+          : b.status === "upcoming"
+            ? 2
+            : 3;
+    if (aRank !== bRank) return aRank - bRank;
+    if (a.status === "upcoming" && b.status === "upcoming") {
+      const aMs = a.startTime ? Date.parse(a.startTime) : Number.MAX_SAFE_INTEGER;
+      const bMs = b.startTime ? Date.parse(b.startTime) : Number.MAX_SAFE_INTEGER;
+      return (Number.isNaN(aMs) ? Number.MAX_SAFE_INTEGER : aMs) -
+        (Number.isNaN(bMs) ? Number.MAX_SAFE_INTEGER : bMs);
+    }
+    return 0;
   });
 }
 

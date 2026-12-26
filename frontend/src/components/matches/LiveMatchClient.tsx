@@ -48,8 +48,23 @@ const MATCH_TABS: readonly { key: MatchTabKey; label: string }[] = [
   { key: "commentary", label: "Commentary" },
   { key: "predict", label: "Predict" },
   { key: "chat", label: "Chat" },
-  { key: "ask", label: "Ask" },
+  { key: "ask", label: "Ask AI" },
 ];
+
+const VALID_TABS = new Set<MatchTabKey>([
+  "live",
+  "scorecard",
+  "commentary",
+  "predict",
+  "chat",
+  "ask",
+]);
+
+function resolveInitialTab(tab?: string): MatchTabKey {
+  if (!tab) return "live";
+  const normalized = tab.trim().toLowerCase() as MatchTabKey;
+  return VALID_TABS.has(normalized) ? normalized : "live";
+}
 
 function subscribeOnlineStatus(cb: () => void): () => void {
   if (typeof window === "undefined") return () => {};
@@ -67,9 +82,10 @@ function getOnlineSnapshot(): boolean {
 
 export interface LiveMatchClientProps {
   matchId: string;
+  initialTab?: string;
 }
 
-export function LiveMatchClient({ matchId }: LiveMatchClientProps) {
+export function LiveMatchClient({ matchId, initialTab }: LiveMatchClientProps) {
   const { token, isAdmin } = useAuth();
   const {
     state,
@@ -84,14 +100,22 @@ export function LiveMatchClient({ matchId }: LiveMatchClientProps) {
   } = useMatchStore();
 
   const match = findCatalogMatchById(matchId);
-  const { enabled: alertsEnabled } = useWicketAlerts();
+  const alertsEnabled = useWicketAlerts().enabled;
+  const alertsEnabledRef = useRef(alertsEnabled);
+  useEffect(() => {
+    alertsEnabledRef.current = alertsEnabled;
+  }, [alertsEnabled]);
+  const [wicketToast, setWicketToast] = useState<string | null>(null);
+  const wicketToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isOnline = useSyncExternalStore(
     subscribeOnlineStatus,
     getOnlineSnapshot,
     () => true
   );
 
-  const [activeTab, setActiveTab] = useState<MatchTabKey>("live");
+  const [activeTab, setActiveTab] = useState<MatchTabKey>(() =>
+    resolveInitialTab(initialTab)
+  );
   const [loadingBalls, setLoadingBalls] = useState(true);
   const [loadingLeaderboard, setLoadingLeaderboard] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -187,6 +211,56 @@ export function LiveMatchClient({ matchId }: LiveMatchClientProps) {
       getLastSeq: () => lastSeqRef.current,
       onFrame: (frame) => {
         applyWsFrame(frame);
+        if (
+          frame.type === "ball" &&
+          frame.isWicket &&
+          !frame.replayed &&
+          alertsEnabledRef.current
+        ) {
+          const msg = `WICKET! ${frame.batter} out off ${frame.bowler}`;
+          setWicketToast(msg);
+          if (wicketToastTimerRef.current) {
+            clearTimeout(wicketToastTimerRef.current);
+          }
+          wicketToastTimerRef.current = setTimeout(() => {
+            setWicketToast(null);
+          }, 5500);
+          // Optional subtle alert chime (safe against autoplay blocks)
+          try {
+            const AudioCtx =
+              window.AudioContext ||
+              (window as unknown as { webkitAudioContext?: typeof AudioContext })
+                .webkitAudioContext;
+            if (AudioCtx) {
+              const ctx = new AudioCtx();
+              const osc = ctx.createOscillator();
+              const gain = ctx.createGain();
+              osc.type = "triangle";
+              osc.frequency.value = 660;
+              gain.gain.value = 0.08;
+              osc.connect(gain);
+              gain.connect(ctx.destination);
+              osc.start();
+              osc.stop(ctx.currentTime + 0.18);
+            }
+          } catch {
+            // Ignore autoplay restriction errors
+          }
+          // Browser Notification API fallback (works even on LAN HTTP where SW Push may require HTTPS)
+          try {
+            if (
+              typeof window !== "undefined" &&
+              "Notification" in window &&
+              Notification.permission === "granted"
+            ) {
+              new Notification("WICKET!", {
+                body: `${frame.batter} out off ${frame.bowler}`,
+              });
+            }
+          } catch {
+            // Ignore Notification constructor errors on mobile browsers that require SW
+          }
+        }
       },
       onStatusChange: (status) => {
         setConnectionStatus(status);
@@ -197,6 +271,9 @@ export function LiveMatchClient({ matchId }: LiveMatchClientProps) {
 
     return () => {
       cancelled = true;
+      if (wicketToastTimerRef.current) {
+        clearTimeout(wicketToastTimerRef.current);
+      }
       socket.disconnect();
     };
   }, [
@@ -276,7 +353,7 @@ export function LiveMatchClient({ matchId }: LiveMatchClientProps) {
     setPushNotice(null);
     try {
       const result = target
-        ? await subscribeToWicketPush(token)
+        ? await subscribeToWicketPush(token, matchId)
         : await unsubscribeFromWicketPush(token);
 
       if (!result.ok) {
@@ -345,7 +422,7 @@ export function LiveMatchClient({ matchId }: LiveMatchClientProps) {
               <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wide text-[var(--color-emerald-text)]">
                 <Sparkles className="h-4 w-4" aria-hidden="true" />
                 <span>
-                  AI Innings {state.inningsSummary.innings} Summary
+                  AI Innings {state.inningsSummary.innings} Summary (3 Highlights)
                 </span>
               </div>
               <ul className="mt-2 space-y-1.5 text-xs text-[var(--color-text-primary)]">
@@ -412,16 +489,33 @@ export function LiveMatchClient({ matchId }: LiveMatchClientProps) {
       </main>
 
       {/* Floating notice stack — never pushes match tabs or causes CLS */}
-      {(showingCached ||
+      {(wicketToast ||
+        showingCached ||
         !isOnline ||
         (loadError && isOnline) ||
         simError ||
         summaryNotice ||
         pushNotice) && (
         <div
-          aria-live="polite"
+          aria-live="assertive"
           className="pointer-events-none fixed inset-x-0 bottom-3 z-50 mx-auto w-full max-w-[var(--app-max-width)] space-y-2 px-3 sm:px-4"
         >
+          {wicketToast && (
+            <div
+              role="alert"
+              className="pointer-events-auto flex items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--color-live-red)]/50 bg-[var(--color-live-red)] px-3.5 py-2.5 text-xs font-extrabold text-white shadow-lg"
+            >
+              <span>{wicketToast}</span>
+              <button
+                type="button"
+                onClick={() => setWicketToast(null)}
+                aria-label="Dismiss wicket alert"
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full hover:bg-white/20"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
           {showingCached && cachedScoreboard && (
             <div
               role="status"

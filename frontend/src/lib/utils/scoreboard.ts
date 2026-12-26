@@ -79,15 +79,75 @@ function isBowlerCreditedWicket(wicketType: string | null): boolean {
   );
 }
 
+function toSafeNum(value: unknown, fallback = 0): number {
+  const num = Number(value ?? fallback);
+  return Number.isFinite(num) && !Number.isNaN(num) ? num : fallback;
+}
+
+const VALID_EXTRA_TYPES = new Set<string>([
+  "none",
+  "wide",
+  "no_ball",
+  "bye",
+  "leg_bye",
+  "penalty",
+]);
+
+/**
+ * Safely normalizes any REST or WebSocket ball payload into the canonical camelCase
+ * `Ball` shape, falling back to snake_case fields and coercing numbers/booleans to
+ * prevent `NaN` propagation anywhere in the scoreboard UI.
+ */
+export function normalizeBall(raw: unknown): Ball {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const extraRaw = r.extraType ?? r.extra_type ?? "none";
+  const extraStr = typeof extraRaw === "string" ? extraRaw : "none";
+  const extraType: ExtraType = VALID_EXTRA_TYPES.has(extraStr)
+    ? (extraStr as ExtraType)
+    : "none";
+
+  const wicketRaw = r.wicketType ?? r.wicket_type;
+  const wicketType = typeof wicketRaw === "string" ? wicketRaw : null;
+
+  const isLegalRaw = r.isLegal ?? r.is_legal;
+  const isLegal =
+    typeof isLegalRaw === "boolean" ? isLegalRaw : isLegalDelivery(extraType);
+
+  const createdRaw = r.createdAt ?? r.created_at;
+  const createdAt =
+    typeof createdRaw === "string" && createdRaw.trim()
+      ? createdRaw
+      : new Date().toISOString();
+
+  return {
+    matchId: String(r.matchId ?? r.match_id ?? ""),
+    seq: toSafeNum(r.seq, 0),
+    innings: toSafeNum(r.innings, 1),
+    over: toSafeNum(r.over, 0),
+    ballInOver: toSafeNum(r.ballInOver ?? r.ball_in_over, 0),
+    batter: String(r.batter ?? ""),
+    bowler: String(r.bowler ?? ""),
+    runsBatter: toSafeNum(r.runsBatter ?? r.runs_batter, 0),
+    runsExtra: toSafeNum(r.runsExtra ?? r.runs_extra, 0),
+    extraType,
+    isLegal,
+    isWicket: Boolean(r.isWicket ?? r.is_wicket),
+    wicketType,
+    commentary: typeof r.commentary === "string" ? r.commentary : "",
+    createdAt,
+  };
+}
+
 /**
  * Pure deterministic scoreboard calculator derived solely from a ball list.
  * - Deduplicates by `seq` and sorts chronologically by `seq`.
  * - Counts only non-wide, non-no-ball deliveries as legal balls.
  */
 export function computeScoreboard(balls: readonly Ball[]): ComputedScoreboard {
-  // Deduplicate deterministically by sequence number, keeping latest copy
+  // Normalize & deduplicate deterministically by sequence number, keeping latest copy
   const bySeq = new Map<number, Ball>();
-  for (const ball of balls) {
+  for (const rawBall of balls) {
+    const ball = normalizeBall(rawBall);
     bySeq.set(ball.seq, ball);
   }
   const ordered = Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);

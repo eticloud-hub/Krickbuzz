@@ -14,10 +14,11 @@ import {
 } from "@/components/ui";
 import { EntityAvatar } from "@/components/ui/EntityAvatar";
 import { catalogApi } from "@/lib/api/catalog";
-import type {
-  ExtendedRankingRow,
-  RankingCategory,
-  RankingGender,
+import {
+  RANKINGS_SNAPSHOT_DATE,
+  type ExtendedRankingRow,
+  type RankingCategory,
+  type RankingGender,
 } from "@/lib/mock/showcaseData";
 import type { MatchFormat } from "@/types/contract";
 
@@ -102,27 +103,32 @@ export default function RankingsPage() {
       />
 
       <main className="flex-1 space-y-4 p-3 sm:p-4">
-        {/* Format Toggle Pills */}
-        <div
-          role="group"
-          aria-label="Format filter"
-          className="flex gap-2"
-        >
-          {availableFormats.map((fmt) => (
-            <button
-              key={fmt}
-              type="button"
-              aria-pressed={effectiveFormat === fmt}
-              onClick={() => setFormat(fmt)}
-              className={`rounded-full px-4 py-1.5 text-xs font-bold transition-colors ${
-                effectiveFormat === fmt
-                  ? "bg-[var(--color-navy-header)] text-white"
-                  : "border border-[var(--color-divider-strong)] bg-white text-[var(--color-text-primary)] hover:border-[var(--color-emerald)]"
-              }`}
-            >
-              {fmt}
-            </button>
-          ))}
+        {/* Format Toggle Pills + Snapshot label */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div
+            role="group"
+            aria-label="Format filter"
+            className="flex gap-2"
+          >
+            {availableFormats.map((fmt) => (
+              <button
+                key={fmt}
+                type="button"
+                aria-pressed={effectiveFormat === fmt}
+                onClick={() => setFormat(fmt)}
+                className={`rounded-full px-4 py-1.5 text-xs font-bold transition-colors ${
+                  effectiveFormat === fmt
+                    ? "bg-[var(--color-navy-header)] text-white"
+                    : "border border-[var(--color-divider-strong)] bg-white text-[var(--color-text-primary)] hover:border-[var(--color-emerald)]"
+                }`}
+              >
+                {fmt}
+              </button>
+            ))}
+          </div>
+          <span className="rounded-full border border-[var(--color-mint-border)] bg-[var(--color-mint-band)] px-2.5 py-1 text-[10px] font-bold text-[var(--color-emerald-text)]">
+            Snapshot updated: {RANKINGS_SNAPSHOT_DATE}
+          </span>
         </div>
 
         {loading ? (

@@ -76,6 +76,14 @@ export function CommentaryTab({ balls, loading }: CommentaryTabProps) {
 
   return (
     <div className="space-y-4 p-3 sm:p-4">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs font-bold text-[var(--color-text-secondary)]">
+          Ball-by-ball feed
+        </p>
+        <span className="rounded-full bg-[var(--color-mint-band)] px-2.5 py-0.5 text-[10px] font-bold text-[var(--color-emerald-text)]">
+          AI Commentary • Gemini / fallback
+        </span>
+      </div>
       {overGroups.map((group) => (
         <section
           key={group.key}

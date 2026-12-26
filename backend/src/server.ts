@@ -15,11 +15,13 @@ import chatRoutes from "./routes/chat.js";
 import pushRoutes from "./routes/pushRoutes.js";
 import { wsHub } from "./services/ws/wsHub.js";
 import { generateInningsSummary } from "./services/ai/aiService.js";
+import { startLiveSync } from "./services/liveFeed/cricketDataAdapter.js";
 import { env as hubEnv } from "./config/env.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { setOnBallCommitted, setOnInningsEnded } from "./services/matchService.js";
 import { generateBallCommentary } from "./services/ai/aiService.js";
 import { requireAuth, requireRole } from "./middleware/auth.js";
+import { inningsQuerySchema, matchIdSchema } from "./validators/common.js";
 import {
   getMetricsSnapshot,
   latencyMetricsMiddleware,
@@ -130,6 +132,29 @@ app.use("/api/matches", simulatorRoutes);
 app.use("/api/matches", chatRoutes);
 app.use("/api/push", pushRoutes);
 
+// Admin summary trigger: POST /api/matches/:id/summary/trigger
+app.post(
+  "/api/matches/:id/summary/trigger",
+  requireAuth,
+  requireRole("admin"),
+  async (req: express.Request, res: express.Response) => {
+    const matchIdParsed = matchIdSchema.safeParse(req.params.id);
+    if (!matchIdParsed.success) {
+      res.status(400).json({ error: "Invalid match id" });
+      return;
+    }
+    const inningsParsed = inningsQuerySchema.safeParse(req.query.innings);
+    if (!inningsParsed.success) {
+      res.status(400).json({ error: "Invalid innings parameter" });
+      return;
+    }
+    const matchId = matchIdParsed.data;
+    const innings = inningsParsed.data;
+    await generateInningsSummary(matchId, innings);
+    res.status(200).json({ matchId, innings });
+  }
+);
+
 app.use(errorHandler);
 
 const server = createServer(app);
@@ -166,20 +191,8 @@ if (process.env.NODE_ENV !== "test") {
   );
   server.listen(env.PORT, () => {
     logger.info({ port: env.PORT }, "Server listening");
+    startLiveSync();
   });
 }
-
-// Admin summary trigger: POST /api/matches/:id/summary/trigger
-app.post(
-  "/api/matches/:id/summary/trigger",
-  requireAuth,
-  requireRole("admin"),
-  async (req: import("express").Request, res: import("express").Response) => {
-    const matchId = String(req.params.id);
-    const innings = Number(req.query.innings) || 1;
-    await generateInningsSummary(matchId, innings);
-    res.status(200).json({ matchId, innings });
-  }
-);
 
 export { app, server };

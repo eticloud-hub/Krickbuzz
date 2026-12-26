@@ -28,8 +28,8 @@ export default function LoginPage() {
     if (!email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       errors.email = "Enter a valid email address.";
     }
-    if (password.length < 6) {
-      errors.password = "Password must be at least 6 characters.";
+    if (!password) {
+      errors.password = "Enter your password.";
     }
     setFieldErrors(errors);
     return Object.keys(errors).length === 0;

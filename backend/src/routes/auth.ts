@@ -28,10 +28,7 @@ router.post(
   asyncHandler(async (req: AuthRequest, res: Response) => {
     const parsed = signupSchema.safeParse(req.body);
     if (!parsed.success) {
-      throw Object.assign(new Error("Validation error"), {
-        statusCode: 400,
-        cause: parsed.error,
-      });
+      throw parsed.error;
     }
 
     const { email, password, name } = parsed.data;
@@ -73,10 +70,7 @@ router.post(
   asyncHandler(async (req: AuthRequest, res: Response) => {
     const parsed = loginSchema.safeParse(req.body);
     if (!parsed.success) {
-      throw Object.assign(new Error("Validation error"), {
-        statusCode: 400,
-        cause: parsed.error,
-      });
+      throw parsed.error;
     }
 
     const { email, password } = parsed.data;

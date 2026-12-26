@@ -15,7 +15,7 @@ describe.skipIf(!hasDb)("concurrent ball recording", () => {
   });
 
   afterAll(async () => {
-    await pool.query("DELETE FROM matches WHERE id = $1", [matchId]);
+    await pool.query("DELETE FROM matches WHERE id = $1 OR (id <> 'demo' AND id LIKE 'conc-%')", [matchId]);
   });
 
   it("serializes 20 concurrent recordBall calls into distinct seqs", async () => {

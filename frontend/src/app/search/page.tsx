@@ -7,11 +7,13 @@ import { ArrowLeft, Clock, Search, Trophy, User, Users, X } from "lucide-react";
 import { BottomNav, EmptyState, LiveBadge, LoadingSkeleton } from "@/components/ui";
 import { useDebounce } from "@/hooks/useDebounce";
 import {
-  CATALOG_PLAYERS,
-  CATALOG_SERIES,
-  CATALOG_TEAMS,
   mergeWithDemoMatch,
 } from "@/lib/mock/catalogData";
+import {
+  SHOWCASE_PLAYERS,
+  SHOWCASE_SERIES,
+  SHOWCASE_TEAMS,
+} from "@/lib/mock/showcaseData";
 
 const RECENT_STORAGE_KEY = "krikbuzz_recent_searches_v1";
 const DEFAULT_RECENTS = ["India vs Australia", "Virat Kohli", "Premier T20"];
@@ -102,17 +104,18 @@ export default function SearchPage() {
           (m.seriesName ?? "").toLowerCase().includes(normalized) ||
           (m.venue ?? "").toLowerCase().includes(normalized)
       ),
-      series: CATALOG_SERIES.filter(
+      series: SHOWCASE_SERIES.filter(
         (s) =>
           s.name.toLowerCase().includes(normalized) ||
           s.shortName.toLowerCase().includes(normalized)
       ),
-      teams: CATALOG_TEAMS.filter(
+      teams: SHOWCASE_TEAMS.filter(
         (t) =>
           t.name.toLowerCase().includes(normalized) ||
-          t.shortName.toLowerCase().includes(normalized)
+          t.shortName.toLowerCase().includes(normalized) ||
+          t.teamGroup.toLowerCase().includes(normalized)
       ),
-      players: CATALOG_PLAYERS.filter(
+      players: SHOWCASE_PLAYERS.filter(
         (p) =>
           p.name.toLowerCase().includes(normalized) ||
           p.teamName.toLowerCase().includes(normalized)
@@ -297,16 +300,22 @@ export default function SearchPage() {
                 </div>
                 <ul className="divide-y divide-[var(--color-divider)]">
                   {results.series.map((s) => (
-                    <li key={s.id} className="flex items-center gap-3 px-3.5 py-3">
-                      <Trophy className="h-4 w-4 shrink-0 text-[var(--color-emerald-text)]" aria-hidden="true" />
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-bold text-[var(--color-text-primary)]">
-                          {s.name}
-                        </p>
-                        <p className="text-[11px] text-[var(--color-text-secondary)]">
-                          {s.matchCount} matches • {s.formats.join(", ")}
-                        </p>
-                      </div>
+                    <li key={s.id}>
+                      <Link
+                        href={`/series/${s.id}`}
+                        onClick={() => commitRecent(s.name)}
+                        className="flex items-center gap-3 px-3.5 py-3 hover:bg-[var(--color-surface-subtle)]"
+                      >
+                        <Trophy className="h-4 w-4 shrink-0 text-[var(--color-emerald-text)]" aria-hidden="true" />
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-bold text-[var(--color-text-primary)]">
+                            {s.name}
+                          </p>
+                          <p className="text-[11px] text-[var(--color-text-secondary)]">
+                            {s.matchCount} matches • {s.formats.join(", ")}
+                          </p>
+                        </div>
+                      </Link>
                     </li>
                   ))}
                 </ul>
@@ -320,14 +329,34 @@ export default function SearchPage() {
                 </div>
                 <ul className="divide-y divide-[var(--color-divider)]">
                   {results.teams.map((t) => (
-                    <li key={t.id} className="flex items-center gap-3 px-3.5 py-3">
-                      <Users className="h-4 w-4 shrink-0 text-[var(--color-info-teal-text)]" aria-hidden="true" />
-                      <p className="text-xs font-bold text-[var(--color-text-primary)]">
-                        {t.name}{" "}
-                        <span className="text-[var(--color-text-secondary)]">
-                          ({t.shortName})
-                        </span>
-                      </p>
+                    <li key={t.id}>
+                      <Link
+                        href={`/teams/${t.id}`}
+                        onClick={() => commitRecent(t.name)}
+                        className="flex items-center justify-between gap-3 px-3.5 py-3 hover:bg-[var(--color-surface-subtle)]"
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <Users className="h-4 w-4 shrink-0 text-[var(--color-info-teal-text)]" aria-hidden="true" />
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-bold text-[var(--color-text-primary)]">
+                              {t.name}{" "}
+                              <span className="text-[var(--color-text-secondary)]">
+                                ({t.shortName})
+                              </span>
+                            </p>
+                            <p className="text-[10px] font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">
+                              {t.teamGroup === "ipl"
+                                ? "IPL Franchise"
+                                : t.teamGroup === "domestic"
+                                  ? "Domestic • Ranji Trophy"
+                                  : t.isAssociate
+                                    ? "International • Associate"
+                                    : "International"}
+                              {t.hasWomensSquad ? " • Men & Women" : ""}
+                            </p>
+                          </div>
+                        </div>
+                      </Link>
                     </li>
                   ))}
                 </ul>
@@ -341,16 +370,22 @@ export default function SearchPage() {
                 </div>
                 <ul className="divide-y divide-[var(--color-divider)]">
                   {results.players.map((p) => (
-                    <li key={p.id} className="flex items-center gap-3 px-3.5 py-3">
-                      <User className="h-4 w-4 shrink-0 text-[var(--color-emerald-text)]" aria-hidden="true" />
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-bold text-[var(--color-text-primary)]">
-                          {p.name}
-                        </p>
-                        <p className="text-[11px] text-[var(--color-text-secondary)]">
-                          {p.teamName} • {p.role.replace("_", " ")}
-                        </p>
-                      </div>
+                    <li key={p.id}>
+                      <Link
+                        href={`/players/${p.id}`}
+                        onClick={() => commitRecent(p.name)}
+                        className="flex items-center gap-3 px-3.5 py-3 hover:bg-[var(--color-surface-subtle)]"
+                      >
+                        <User className="h-4 w-4 shrink-0 text-[var(--color-emerald-text)]" aria-hidden="true" />
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-bold text-[var(--color-text-primary)]">
+                            {p.name}
+                          </p>
+                          <p className="text-[11px] text-[var(--color-text-secondary)]">
+                            {p.teamName} • {p.role.replace("_", " ")}
+                          </p>
+                        </div>
+                      </Link>
                     </li>
                   ))}
                 </ul>

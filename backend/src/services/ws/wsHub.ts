@@ -4,6 +4,7 @@ import { Redis } from "ioredis";
 import { pool } from "../../db/pool.js";
 import { logger } from "../../utils/logger.js";
 import { withSpan } from "../../config/telemetry.js";
+import { mapDbBallRow } from "../../utils/ballMapper.js";
 
 export interface BallEvent {
   type: "ball";
@@ -45,7 +46,17 @@ export type WsEvent =
   | LeaderboardUpdateEvent
   | { type: "commentary_update"; matchId: string; seq: number; commentary: string }
   | { type: "innings_summary"; matchId: string; innings: number; highlights: string[] }
-  | { type: "match_update"; matchId: string; name: string; status: string; score: unknown; teams: string[] }
+  | {
+      type: "match_update";
+      matchId: string;
+      name: string;
+      status: string;
+      score: unknown;
+      teams: string[];
+      venue?: string | null;
+      matchType?: string | null;
+      dateTimeGMT?: string | null;
+    }
   | { type: "chat"; matchId: string; id: string; user: { id: string; name: string }; text: string; createdAt: string };
 
 interface SocketInfo {
@@ -163,28 +174,15 @@ export class WsHub {
       );
 
       for (const row of result.rows) {
+        const mapped = mapDbBallRow(row as Record<string, unknown>);
         const event: BallEvent = {
           type: "ball",
           replayed: true,
-          matchId: row.match_id,
-          seq: row.seq,
-          innings: row.innings,
-          over: row.over,
-          ballInOver: row.ball_in_over,
-          batter: row.batter,
-          bowler: row.bowler,
-          runsBatter: row.runs_batter,
-          runsExtra: row.runs_extra,
-          extraType: row.extra_type,
-          isLegal: row.is_legal,
-          isWicket: row.is_wicket,
-          wicketType: row.wicket_type,
-          commentary: row.commentary,
+          ...mapped,
           scoreboard: null,
-          createdAt: row.created_at,
         };
         this.send(info.ws, event);
-        info.lastSentSeq = row.seq;
+        info.lastSentSeq = mapped.seq;
       }
       span.setAttribute("ws.replayed_count", result.rows.length);
       if (result.rows.length > 0) {

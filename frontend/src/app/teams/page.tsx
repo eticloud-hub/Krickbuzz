@@ -15,13 +15,14 @@ import { EntityAvatar } from "@/components/ui/EntityAvatar";
 import { catalogApi } from "@/lib/api/catalog";
 import type { ExtendedTeamProfile } from "@/lib/mock/showcaseData";
 
-type TeamFilter = "all" | "participating" | "international" | "franchise";
+type TeamFilter = "all" | "participating" | "international" | "ipl" | "domestic";
 
 const FILTERS: readonly { key: TeamFilter; label: string }[] = [
   { key: "all", label: "All Teams" },
-  { key: "participating", label: "Participating Teams" },
+  { key: "participating", label: "Participating" },
   { key: "international", label: "International" },
-  { key: "franchise", label: "Franchise" },
+  { key: "ipl", label: "IPL / Franchise" },
+  { key: "domestic", label: "Domestic / Ranji" },
 ];
 
 export default function TeamsGridPage() {
@@ -46,8 +47,7 @@ export default function TeamsGridPage() {
     return teams.filter((t) => {
       if (filter === "all") return true;
       if (filter === "participating") return Boolean(t.isParticipating);
-      if (filter === "international") return Boolean(t.isInternational);
-      return !t.isInternational;
+      return t.teamGroup === filter;
     });
   }, [teams, filter]);
 
@@ -55,7 +55,7 @@ export default function TeamsGridPage() {
     <div className="flex min-h-dvh flex-col bg-[var(--color-surface-subtle)] pb-20">
       <AppHeader
         title="Teams"
-        subtitle="International & franchise squads"
+        subtitle={`${teams.length || 37} international, IPL & Ranji squads`}
         showBack
         onBack={() => router.push("/more")}
         showSearch
@@ -94,8 +94,16 @@ export default function TeamsGridPage() {
               <Link
                 key={team.id}
                 href={`/teams/${team.id}`}
-                className="flex min-w-0 flex-col items-center justify-center gap-2 rounded-[var(--radius-lg)] border border-[var(--color-divider)] bg-[var(--color-canvas)] p-2.5 text-center transition-colors hover:border-[var(--color-emerald)] sm:p-3.5"
+                className="relative flex min-w-0 flex-col items-center justify-center gap-2 rounded-[var(--radius-lg)] border border-[var(--color-divider)] bg-[var(--color-canvas)] p-2.5 text-center transition-colors hover:border-[var(--color-emerald)] sm:p-3.5"
               >
+                {team.hasWomensSquad && (
+                  <span
+                    title="Includes Women's squad"
+                    className="absolute right-1.5 top-1.5 rounded-full bg-[var(--color-mint-band)] px-1.5 py-0.5 text-[8px] font-extrabold uppercase text-[var(--color-emerald-text)]"
+                  >
+                    M&amp;W
+                  </span>
+                )}
                 <EntityAvatar
                   label={team.shortName}
                   color={team.accentColor}
@@ -107,6 +115,7 @@ export default function TeamsGridPage() {
                   </p>
                   <p className="text-[10px] font-semibold text-[var(--color-text-secondary)]">
                     {team.shortName}
+                    {team.isAssociate ? " • Assoc." : ""}
                   </p>
                 </div>
               </Link>
