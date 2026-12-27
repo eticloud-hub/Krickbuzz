@@ -1,5 +1,8 @@
 import { pool } from "../../db/pool.js";
-import { recordBall } from "../matchService.js";
+import { clearEndedInnings, recordBall } from "../matchService.js";
+import { clearSummaryCache } from "../ai/aiService.js";
+import { cache } from "../cache/redisCache.js";
+import { logger } from "../../utils/logger.js";
 
 const TOTAL_OVERS = 20;
 const MAX_WICKETS = 10;
@@ -69,11 +72,33 @@ export async function simulateNextBall(matchId: string): Promise<SimulatorBall> 
     err.statusCode = 404;
     throw err;
   }
-  const match = matchResult.rows[0] as {
+  let match = matchResult.rows[0] as {
     current_innings: number;
     team_a: string;
     team_b: string;
+    status: string;
   };
+
+  // Cap demo simulator cleanly: once match completes or innings 2 hits 20 overs / 10 wickets,
+  // reset and loop cleanly back to innings 1 over 1 instead of incrementing overs forever.
+  if (matchId === "demo") {
+    const inningsCheck = await pool.query(
+      `SELECT COUNT(*) FILTER (WHERE is_legal) AS legal_balls,
+              COUNT(*) FILTER (WHERE is_wicket) AS wickets
+       FROM balls
+       WHERE match_id = 'demo' AND innings = $1`,
+      [match.current_innings]
+    );
+    const legalBalls = Number(inningsCheck.rows[0]?.legal_balls ?? 0);
+    const wickets = Number(inningsCheck.rows[0]?.wickets ?? 0);
+    const innings2Done =
+      match.current_innings >= 2 && (Math.floor(legalBalls / 6) >= TOTAL_OVERS || wickets >= MAX_WICKETS);
+
+    if (match.status === "completed" || innings2Done) {
+      await resetDemoMatchLoop();
+      match = { ...match, current_innings: 1, status: "live" };
+    }
+  }
 
   const innings = match.current_innings as 1 | 2;
   const teamA: string = match.team_a;
@@ -136,6 +161,37 @@ export async function simulateNextBall(matchId: string): Promise<SimulatorBall> 
     wicketType,
     commentary,
   };
+}
+
+async function resetDemoMatchLoop(): Promise<void> {
+  const client = await pool.connect();
+  const onClientError = (err: Error) => {
+    logger.warn({ event: "pg_client_error", matchId: "demo", err }, "Checked-out PG client error during demo reset");
+  };
+  client.on("error", onClientError);
+  try {
+    await client.query("BEGIN");
+    await client.query("DELETE FROM balls WHERE match_id = 'demo'");
+    await client.query("DELETE FROM predictions WHERE match_id = 'demo'");
+    await client.query("DELETE FROM innings_summaries WHERE match_id = 'demo'");
+    await client.query(
+      "UPDATE matches SET status = 'live', current_seq = 0, current_innings = 1, updated_at = NOW() WHERE id = 'demo'"
+    );
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.removeListener("error", onClientError);
+    client.release();
+  }
+  clearEndedInnings("demo");
+  clearSummaryCache("demo");
+  void cache.invalidate("balls:demo:since0:v2");
+  void cache.invalidate("balls:demo:since0");
+  void cache.invalidate("matches:all:v2");
+  void cache.invalidate("matches:all");
+  logger.info({ event: "demo_loop_reset", matchId: "demo" }, "Demo simulator reached match end and looped cleanly");
 }
 
 export { TOTAL_OVERS, MAX_WICKETS };

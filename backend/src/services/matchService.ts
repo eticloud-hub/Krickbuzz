@@ -50,6 +50,16 @@ export function setOnInningsEnded(handler: OnInningsEnded | null): void {
 
 let onBallCommitted: OnBallCommitted | null = null;
 let onInningsEnded: OnInningsEnded | null = null;
+const endedInningsSent = new Set<string>();
+
+export function clearEndedInnings(matchId: string): void {
+  const prefix = `${matchId}:`;
+  for (const key of endedInningsSent) {
+    if (key.startsWith(prefix)) {
+      endedInningsSent.delete(key);
+    }
+  }
+}
 
 async function fetchInningsBalls(matchId: string, innings: number, client: PoolClient | typeof pool = pool) {
   const result = await client.query(
@@ -195,17 +205,25 @@ export async function recordBall(matchId: string, input: RecordBallInput): Promi
     const oversBowled = Math.floor(inningsScoreboard.legalBalls / 6);
 
     if (input.innings === 1 && (oversBowled >= 20 || wickets >= 10)) {
-      await client.query(
-        "UPDATE matches SET current_innings = 2, updated_at = NOW() WHERE id = $1",
-        [matchId]
-      );
-      onInningsEnded?.(matchId, 1);
+      const key = `${matchId}:1`;
+      if (!endedInningsSent.has(key)) {
+        endedInningsSent.add(key);
+        await client.query(
+          "UPDATE matches SET current_innings = 2, updated_at = NOW() WHERE id = $1",
+          [matchId]
+        );
+        onInningsEnded?.(matchId, 1);
+      }
     } else if (input.innings === 2 && (oversBowled >= 20 || wickets >= 10)) {
-      await client.query(
-        "UPDATE matches SET status = 'completed', updated_at = NOW() WHERE id = $1",
-        [matchId]
-      );
-      onInningsEnded?.(matchId, 2);
+      const key = `${matchId}:2`;
+      if (!endedInningsSent.has(key)) {
+        endedInningsSent.add(key);
+        await client.query(
+          "UPDATE matches SET status = 'completed', updated_at = NOW() WHERE id = $1",
+          [matchId]
+        );
+        onInningsEnded?.(matchId, 2);
+      }
     }
 
     // Score over predictions when the 6th legal ball of an over is bowled.

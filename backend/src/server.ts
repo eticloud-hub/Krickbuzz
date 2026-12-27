@@ -151,7 +151,7 @@ app.post(
     }
     const matchId = matchIdParsed.data;
     const innings = inningsParsed.data;
-    const summary = await generateInningsSummary(matchId, innings);
+    const summary = await generateInningsSummary(matchId, innings, { force: true });
     res.status(200).json({ matchId, innings, provider: summary.provider, summary });
   }
 );

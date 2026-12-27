@@ -47,7 +47,82 @@ function logAiSuccess(op: string, extra?: Record<string, unknown>): void {
   );
 }
 
+const completedSummaries = new Set<string>();
+let geminiCooldownUntil = 0;
+
+const DEFAULT_COOLDOWN_MS = 120_000;
+const MIN_COOLDOWN_MS = 30_000;
+const MAX_COOLDOWN_MS = 600_000;
+
+export function clearSummaryCache(matchId: string): void {
+  const prefix = `${matchId}:`;
+  for (const key of completedSummaries) {
+    if (key.startsWith(prefix)) {
+      completedSummaries.delete(key);
+    }
+  }
+}
+
+export function isGeminiInCooldown(): boolean {
+  return Date.now() < geminiCooldownUntil;
+}
+
+function isRateLimitError(err: unknown): boolean {
+  const { errorMessage, errorStatus } = extractAiErrorDetails(err);
+  if (Number(errorStatus) === 429 || String(errorStatus).toUpperCase() === "RESOURCE_EXHAUSTED") {
+    return true;
+  }
+  return /\b429\b|RESOURCE_EXHAUSTED|quota exceeded/i.test(errorMessage);
+}
+
+function parseRetryDelayMs(err: unknown): number {
+  const { errorMessage } = extractAiErrorDetails(err);
+  const jsonDelayMatch = errorMessage.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i);
+  if (jsonDelayMatch?.[1]) {
+    const ms = Math.ceil(Number(jsonDelayMatch[1]) * 1000);
+    if (Number.isFinite(ms) && ms > 0) {
+      return Math.min(MAX_COOLDOWN_MS, Math.max(MIN_COOLDOWN_MS, ms));
+    }
+  }
+  const textDelayMatch = errorMessage.match(/retry in\s+(\d+(?:\.\d+)?)s/i);
+  if (textDelayMatch?.[1]) {
+    const ms = Math.ceil(Number(textDelayMatch[1]) * 1000);
+    if (Number.isFinite(ms) && ms > 0) {
+      return Math.min(MAX_COOLDOWN_MS, Math.max(MIN_COOLDOWN_MS, ms));
+    }
+  }
+  return DEFAULT_COOLDOWN_MS;
+}
+
+function activateCooldown(op: string, err: unknown): void {
+  const wasActive = isGeminiInCooldown();
+  const delayMs = parseRetryDelayMs(err);
+  geminiCooldownUntil = Date.now() + delayMs;
+  if (!wasActive) {
+    const { errorStatus } = extractAiErrorDetails(err);
+    logger.warn(
+      {
+        event: "gemini_cooldown_activated",
+        ai_provider: "fallback",
+        model: env.LLM_MODEL,
+        op,
+        errorStatus,
+        retryDelayMs: delayMs,
+        cooldownUntilIso: new Date(geminiCooldownUntil).toISOString(),
+      },
+      "Gemini 429/RESOURCE_EXHAUSTED — entering cooldown circuit breaker"
+    );
+  }
+}
+
 function logAiFallback(op: string, err: unknown, extra?: Record<string, unknown>): void {
+  if (isRateLimitError(err)) {
+    activateCooldown(op, err);
+    return;
+  }
+  if (isGeminiInCooldown()) {
+    return;
+  }
   const { errorMessage, errorStatus } = extractAiErrorDetails(err);
   logger.warn(
     {
@@ -90,9 +165,9 @@ export async function moderateChat(text: string): Promise<{ allowed: boolean; re
     return { allowed: false, reason: "Profanity detected", provider: "fallback" };
   }
   const client = getClient();
-  if (!client) {
-    logAiFallback("moderateChat", new Error("GEMINI_API_KEY missing"));
-    return { allowed: true, reason: "no-key", provider: "fallback" };
+  if (!client || isGeminiInCooldown()) {
+    if (!client) logAiFallback("moderateChat", new Error("GEMINI_API_KEY missing"));
+    return { allowed: true, reason: client ? "cooldown" : "no-key", provider: "fallback" };
   }
 
   try {
@@ -121,6 +196,8 @@ export async function generateBallCommentary(
   matchId: string,
   ball: {
     seq: number;
+    ballInOver?: number;
+    isLegal?: boolean;
     batter: string;
     bowler: string;
     runsBatter: number;
@@ -131,9 +208,17 @@ export async function generateBallCommentary(
   }
 ): Promise<void> {
   const seq = ball.seq;
+  const isEndOfOver = Boolean(ball.isLegal && ball.ballInOver === 6);
+  const isHighImpact =
+    ball.isWicket || ball.runsBatter === 4 || ball.runsBatter === 6 || isEndOfOver;
 
   let commentary: string;
-  if (hasKey()) {
+  if (!isHighImpact) {
+    // Save free-tier Gemini quota for key moments and Ask the Match.
+    commentary = deterministicCommentary(ball);
+  } else if (isGeminiInCooldown()) {
+    commentary = deterministicCommentary(ball);
+  } else if (hasKey()) {
     try {
       const client = getClient()!;
       const response = await withAbortTimeout(6000, (abortSignal) =>
@@ -198,8 +283,10 @@ export async function askTheMatch(
   return withSpan("askTheMatch", { "match.id": matchId }, async (span) => {
     const factPack = await buildFactPack(matchId);
 
-    if (!hasKey()) {
-      logAiFallback("askTheMatch", new Error("GEMINI_API_KEY missing"), { matchId });
+    if (!hasKey() || isGeminiInCooldown()) {
+      if (!hasKey()) {
+        logAiFallback("askTheMatch", new Error("GEMINI_API_KEY missing"), { matchId });
+      }
       const res = deterministicAsk(question, factPack);
       span.setAttribute("ai.grounded", res.grounded);
       span.setAttribute("ai.provider", "fallback");
@@ -443,8 +530,44 @@ function deterministicAsk(question: string, factPack: FactPack): { answer: strin
 
 export async function generateInningsSummary(
   matchId: string,
-  innings: number
+  innings: number,
+  options?: { force?: boolean }
 ): Promise<{ matchId: string; innings: number; highlights: string[]; provider: AiProvider }> {
+  const summaryKey = `${matchId}:${innings}`;
+  const force = Boolean(options?.force);
+
+  // Guard: run at most once per (matchId, innings) unless explicitly forced by admin.
+  if (!force) {
+    if (completedSummaries.has(summaryKey)) {
+      const existing = await pool
+        .query("SELECT highlights FROM innings_summaries WHERE match_id = $1 AND innings = $2 LIMIT 1", [matchId, innings])
+        .catch(() => ({ rows: [] as Array<{ highlights?: string[] }> }));
+      const highlights = Array.isArray(existing.rows[0]?.highlights)
+        ? (existing.rows[0]!.highlights as string[])
+        : [];
+      return { matchId, innings, highlights, provider: "fallback" };
+    }
+    try {
+      const existing = await pool.query(
+        "SELECT highlights FROM innings_summaries WHERE match_id = $1 AND innings = $2 LIMIT 1",
+        [matchId, innings]
+      );
+      if (existing.rows.length > 0 && Array.isArray(existing.rows[0]?.highlights)) {
+        completedSummaries.add(summaryKey);
+        return {
+          matchId,
+          innings,
+          highlights: existing.rows[0].highlights as string[],
+          provider: "fallback",
+        };
+      }
+    } catch {
+      // proceed if lookup fails
+    }
+  }
+
+  completedSummaries.add(summaryKey);
+
   const factPack = await buildFactPack(matchId);
   const highlights = [
     `Total runs: ${factPack.scoreboard.runs}`,
@@ -453,7 +576,7 @@ export async function generateInningsSummary(
   ];
   let provider: AiProvider = "fallback";
 
-  if (hasKey()) {
+  if (hasKey() && !isGeminiInCooldown()) {
     try {
       const client = getClient()!;
       const response = await withAbortTimeout(10000, (abortSignal) =>
@@ -475,7 +598,7 @@ export async function generateInningsSummary(
     } catch (err) {
       logAiFallback("inningsSummary", err, { matchId, innings });
     }
-  } else {
+  } else if (!hasKey()) {
     logAiFallback("inningsSummary", new Error("GEMINI_API_KEY missing"), { matchId, innings });
   }
 
