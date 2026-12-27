@@ -40,6 +40,29 @@ function initRedis(): void {
 
 initRedis();
 
+const SLIDING_WINDOW_LUA = `
+local key = KEYS[1]
+local now = tonumber(ARGV[1])
+local windowMs = tonumber(ARGV[2])
+local max = tonumber(ARGV[3])
+local member = ARGV[4]
+
+redis.call('ZREMRANGEBYSCORE', key, 0, now - windowMs)
+local count = redis.call('ZCARD', key)
+if count >= max then
+  local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+  local retryAfter = windowMs
+  if #oldest >= 2 then
+    retryAfter = math.max(0, windowMs - (now - tonumber(oldest[2])))
+  end
+  return {0, retryAfter}
+end
+
+redis.call('ZADD', key, now, member)
+redis.call('PEXPIRE', key, windowMs + 1000)
+return {1, 0}
+`;
+
 async function redisIsAllowed(
   key: string,
   windowMs: number,
@@ -49,20 +72,17 @@ async function redisIsAllowed(
   if (!redisEnabled || !redis) return null;
   try {
     const now = Date.now();
-    const windowStart = now - windowMs;
-    await redis.zremrangebyscore(key, 0, windowStart);
-    const count = await redis.zcard(key);
-    if (count >= max) {
-      const oldest = await redis.zrange(key, 0, 0, "WITHSCORES");
-      const retryAfterMs =
-        oldest.length >= 2
-          ? Math.max(0, windowMs - (now - Number(oldest[1])))
-          : windowMs;
-      return { allowed: false, retryAfterMs };
-    }
-    await redis.zadd(key, now.toString(), `${now}:${counter.value++}`);
-    await redis.expire(key, Math.ceil(windowMs / 1000) + 1);
-    return { allowed: true, retryAfterMs: 0 };
+    const member = `${now}:${counter.value++}:${Math.random().toString(36).slice(2, 7)}`;
+    const res = (await redis.eval(
+      SLIDING_WINDOW_LUA,
+      1,
+      key,
+      String(now),
+      String(windowMs),
+      String(max),
+      member
+    )) as [number, number];
+    return { allowed: Number(res[0]) === 1, retryAfterMs: Number(res[1]) || 0 };
   } catch {
     redisEnabled = false;
     return null;

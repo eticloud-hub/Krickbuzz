@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 
 const instanceMock = {
+  eval: vi.fn(),
   zremrangebyscore: vi.fn(),
   zcard: vi.fn(),
   zrange: vi.fn(),
@@ -14,6 +15,7 @@ vi.mock("ioredis", () => {
     __esModule: true,
     Redis: class {
       constructor() {}
+      eval = instanceMock.eval;
       zremrangebyscore = instanceMock.zremrangebyscore;
       zcard = instanceMock.zcard;
       zrange = instanceMock.zrange;
@@ -135,8 +137,7 @@ describe("createRateLimiter (in-memory fallback)", () => {
 describe("createRateLimiter (Redis path)", () => {
   it("blocks when Redis reports count at max", async () => {
     const createRateLimiter = await loadLimiter("redis://localhost:6379");
-    vi.mocked(instanceMock.zcard).mockResolvedValue(5);
-    vi.mocked(instanceMock.zrange).mockResolvedValue(["0", "1000"]);
+    vi.mocked(instanceMock.eval).mockResolvedValue([0, 4000]);
     const limiter = createRateLimiter({ windowMs: 10_000, max: 5 });
     const req = makeReq("1.2.3.4");
     const res = makeRes();

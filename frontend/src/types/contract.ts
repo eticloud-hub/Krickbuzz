@@ -32,6 +32,20 @@ export interface AuthResponse {
   user: AuthUser;
 }
 
+export interface OtpRequestPayload {
+  email: string;
+}
+
+export interface OtpRequestResponse {
+  sent: boolean;
+  message: string;
+}
+
+export interface OtpVerifyPayload {
+  email: string;
+  otp: string;
+}
+
 export type MatchStatus = "upcoming" | "live" | "completed" | "abandoned";
 
 export type MatchFormat = "T20" | "ODI" | "TEST" | "T10";

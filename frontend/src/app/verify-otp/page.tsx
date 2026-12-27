@@ -1,18 +1,29 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
-import { CheckCircle2 } from "lucide-react";
+import React, { Suspense, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { AuthShell } from "@/components/auth/AuthShell";
+import { ErrorBanner, LoadingSkeleton } from "@/components/ui";
+import { ApiError, api } from "@/lib/api/client";
+import { useAuth } from "@/lib/store/authStore";
 
+const OTP_LENGTH = 6;
 const RESEND_SECONDS = 30;
 
-export default function VerifyOtpPage() {
+function VerifyOtpContent() {
   const router = useRouter();
-  const [digits, setDigits] = useState(["", "", "", ""]);
+  const searchParams = useSearchParams();
+  const { verifyOtp } = useAuth();
+
+  const email = (searchParams.get("email") ?? "").trim().toLowerCase();
+
+  const [digits, setDigits] = useState<string[]>(Array(OTP_LENGTH).fill(""));
   const [timer, setTimer] = useState(RESEND_SECONDS);
-  const [error, setError] = useState<string | null>(null);
-  const [verified, setVerified] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
 
   useEffect(() => {
@@ -30,9 +41,25 @@ export default function VerifyOtpPage() {
       next[index] = cleaned;
       return next;
     });
-    if (cleaned && index < 3) {
+    if (cleaned && index < OTP_LENGTH - 1) {
       inputRefs.current[index + 1]?.focus();
     }
+  }
+
+  function handlePaste(e: React.ClipboardEvent<HTMLInputElement>) {
+    e.preventDefault();
+    const pasted = e.clipboardData
+      .getData("text")
+      .replace(/\D/g, "")
+      .slice(0, OTP_LENGTH);
+    if (!pasted) return;
+    const next = Array(OTP_LENGTH).fill("");
+    for (let i = 0; i < pasted.length; i += 1) {
+      next[i] = pasted[i]!;
+    }
+    setDigits(next);
+    const focusIdx = Math.min(pasted.length, OTP_LENGTH - 1);
+    inputRefs.current[focusIdx]?.focus();
   }
 
   function handleKeyDown(
@@ -43,55 +70,111 @@ export default function VerifyOtpPage() {
       inputRefs.current[index - 1]?.focus();
     } else if (e.key === "ArrowLeft" && index > 0) {
       inputRefs.current[index - 1]?.focus();
-    } else if (e.key === "ArrowRight" && index < 3) {
+    } else if (e.key === "ArrowRight" && index < OTP_LENGTH - 1) {
       inputRefs.current[index + 1]?.focus();
     }
   }
 
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    const code = digits.join("");
-    if (code.length !== 4) {
-      setError("Please enter all 4 digits of the verification code.");
+    setErrorMsg(null);
+    setInfoMsg(null);
+
+    if (!email) {
+      setErrorMsg("Missing email address. Please go back and request a new OTP.");
       return;
     }
-    setError(null);
-    setVerified(true);
+
+    const code = digits.join("");
+    if (code.length !== OTP_LENGTH) {
+      setErrorMsg("Please enter all 6 digits of the verification code.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await verifyOtp({ email, otp: code });
+      router.push("/matches/demo");
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.status === 429) {
+          setErrorMsg(
+            err.message || "Too many attempts. Please request a new OTP."
+          );
+        } else {
+          setErrorMsg(err.message || "Invalid OTP");
+        }
+      } else {
+        setErrorMsg("Unable to verify code right now. Please try again.");
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleResend() {
+    if (!email || timer > 0 || resending) return;
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setResending(true);
+    try {
+      const res = await api.requestOtp({ email });
+      setDigits(Array(OTP_LENGTH).fill(""));
+      setTimer(RESEND_SECONDS);
+      setInfoMsg(res.message || "If the email is valid, a new OTP has been sent.");
+      inputRefs.current[0]?.focus();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : "Could not resend OTP. Please try again."
+      );
+    } finally {
+      setResending(false);
+    }
   }
 
   return (
     <AuthShell
-      title="Verify OTP"
-      subtitle="Enter the 4-digit code sent to your email address."
-      backHref="/forgot-password"
-      backLabel="Back"
-      demoNotice
+      title="Verify Email OTP"
+      subtitle={
+        email
+          ? `Enter the 6-digit code sent to ${email}.`
+          : "Enter the 6-digit verification code sent to your email."
+      }
+      backHref="/login"
+      backLabel="Back to Login"
     >
-      {verified ? (
-        <div className="space-y-4 rounded-[var(--radius-lg)] border border-[var(--color-mint-border)] bg-[var(--color-mint-band)] p-5 text-center">
-          <CheckCircle2
-            className="mx-auto h-9 w-9 text-[var(--color-emerald-text)]"
-            aria-hidden="true"
-          />
-          <h2 className="text-sm font-extrabold text-[var(--color-text-primary)]">
-            OTP Verified (Demo)
-          </h2>
-          <p className="text-xs text-[var(--color-text-secondary)]">
-            Your demo verification succeeded. Proceed to set a new password.
-          </p>
-          <button
-            type="button"
-            onClick={() => router.push("/create-password")}
-            className="h-10 w-full rounded-full bg-[var(--color-emerald-dark)] text-xs font-bold text-white"
+      {!email ? (
+        <div className="space-y-4 text-center">
+          <ErrorBanner message="No email address provided. Please request a new login code." />
+          <Link
+            href="/login"
+            className="inline-flex h-11 w-full items-center justify-center rounded-full bg-[var(--color-emerald-dark)] text-sm font-bold text-white"
           >
-            Create New Password
-          </button>
+            Back to Login
+          </Link>
         </div>
       ) : (
-        <form onSubmit={handleSubmit} className="space-y-5" noValidate>
+        <form
+          onSubmit={(e) => void handleSubmit(e)}
+          className="space-y-5"
+          noValidate
+        >
+          {errorMsg && <ErrorBanner message={errorMsg} />}
+
+          {infoMsg && (
+            <div
+              role="status"
+              className="rounded-[var(--radius-md)] border border-[var(--color-mint-border)] bg-[var(--color-mint-band)] px-3.5 py-2.5 text-center text-xs font-semibold text-[var(--color-emerald-text)]"
+            >
+              {infoMsg}
+            </div>
+          )}
+
           <fieldset>
-            <legend className="sr-only">4-digit verification code</legend>
-            <div className="flex justify-center gap-3">
+            <legend className="sr-only">6-digit verification code</legend>
+            <div className="flex justify-center gap-2 sm:gap-2.5">
               {digits.map((digit, idx) => (
                 <input
                   key={idx}
@@ -100,28 +183,25 @@ export default function VerifyOtpPage() {
                   }}
                   type="text"
                   inputMode="numeric"
+                  autoComplete={idx === 0 ? "one-time-code" : "off"}
                   maxLength={1}
                   aria-label={`Digit ${idx + 1}`}
                   value={digit}
                   onChange={(e) => updateDigit(idx, e.target.value)}
+                  onPaste={handlePaste}
                   onKeyDown={(e) => handleKeyDown(idx, e)}
-                  className="tabular-nums h-14 w-14 rounded-[var(--radius-md)] border border-[var(--color-divider-strong)] bg-[var(--color-surface-subtle)] text-center text-xl font-extrabold text-[var(--color-text-primary)]"
+                  className="tabular-nums h-12 w-11 rounded-[var(--radius-md)] border border-[var(--color-divider-strong)] bg-[var(--color-surface-subtle)] text-center text-lg font-extrabold text-[var(--color-text-primary)] sm:h-14 sm:w-12 sm:text-xl"
                 />
               ))}
             </div>
           </fieldset>
 
-          {error && (
-            <p className="text-center text-[11px] font-semibold text-[var(--color-live-red)]">
-              {error}
-            </p>
-          )}
-
           <button
             type="submit"
-            className="h-11 w-full rounded-full bg-[var(--color-emerald-dark)] text-sm font-bold text-white hover:opacity-95"
+            disabled={submitting}
+            className="h-11 w-full rounded-full bg-[var(--color-emerald-dark)] text-sm font-bold text-white transition-opacity hover:opacity-95 disabled:opacity-60"
           >
-            Verify Code
+            {submitting ? "Verifying..." : "Verify & Sign In"}
           </button>
 
           <div className="text-center text-xs text-[var(--color-text-secondary)]">
@@ -132,19 +212,30 @@ export default function VerifyOtpPage() {
             ) : (
               <button
                 type="button"
-                onClick={() => {
-                  setDigits(["", "", "", ""]);
-                  setTimer(RESEND_SECONDS);
-                  inputRefs.current[0]?.focus();
-                }}
-                className="font-bold text-[var(--color-emerald-text)] hover:underline"
+                disabled={resending}
+                onClick={() => void handleResend()}
+                className="font-bold text-[var(--color-emerald-text)] hover:underline disabled:opacity-60"
               >
-                Resend OTP
+                {resending ? "Sending..." : "Resend OTP"}
               </button>
             )}
           </div>
         </form>
       )}
     </AuthShell>
+  );
+}
+
+export default function VerifyOtpPage() {
+  return (
+    <Suspense
+      fallback={
+        <AuthShell title="Verify Email OTP" subtitle="Loading verification form...">
+          <LoadingSkeleton variant="card" count={1} />
+        </AuthShell>
+      }
+    >
+      <VerifyOtpContent />
+    </Suspense>
   );
 }

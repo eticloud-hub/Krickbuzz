@@ -115,6 +115,10 @@ export async function recordBall(matchId: string, input: RecordBallInput): Promi
     },
     async (span) => {
   const client: PoolClient = await pool.connect();
+  const onClientError = (err: Error) => {
+    logger.warn({ event: "pg_client_error", matchId, err }, "Checked-out PG client error");
+  };
+  client.on("error", onClientError);
   try {
     await client.query("BEGIN");
     // Lock the match row to serialize ball recording.
@@ -286,6 +290,7 @@ export async function recordBall(matchId: string, input: RecordBallInput): Promi
     await client.query("ROLLBACK").catch(() => {});
     throw err;
   } finally {
+    client.removeListener("error", onClientError);
     client.release();
   }
     }

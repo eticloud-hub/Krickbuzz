@@ -8,7 +8,12 @@ import React, {
   useSyncExternalStore,
 } from "react";
 import { api } from "@/lib/api/client";
-import type { AuthUser, LoginRequest, SignupRequest } from "@/types/contract";
+import type {
+  AuthUser,
+  LoginRequest,
+  OtpVerifyPayload,
+  SignupRequest,
+} from "@/types/contract";
 
 const STORAGE_KEY = "krikbuzz_auth_v1";
 
@@ -24,6 +29,7 @@ export interface AuthContextValue {
   isAdmin: boolean;
   hydrated: boolean;
   login: (payload: LoginRequest) => Promise<AuthUser>;
+  verifyOtp: (payload: OtpVerifyPayload) => Promise<AuthUser>;
   signup: (payload: SignupRequest) => Promise<AuthUser>;
   logout: () => void;
 }
@@ -126,6 +132,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return response.user;
   }, []);
 
+  const verifyOtp = useCallback(
+    async (payload: OtpVerifyPayload): Promise<AuthUser> => {
+      const response = await api.verifyOtp(payload);
+      writeStoredAuth({ token: response.token, user: response.user });
+      return response.user;
+    },
+    []
+  );
+
   const signup = useCallback(
     async (payload: SignupRequest): Promise<AuthUser> => {
       const response = await api.signup(payload);
@@ -147,10 +162,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       isAdmin: user?.role === "admin",
       hydrated,
       login,
+      verifyOtp,
       signup,
       logout,
     }),
-    [user, token, hydrated, login, signup, logout]
+    [user, token, hydrated, login, verifyOtp, signup, logout]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -10,9 +10,12 @@
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "preview:cf": "npx opennextjs-cloudflare build && npx wrangler dev",
+    "deploy:cf": "npx opennextjs-cloudflare build && npx wrangler deploy"
   },
   "dependencies": {
+    "@opennextjs/cloudflare": "^1.21.2",
     "lucide-react": "^1.94.0",
     "next": "^16.5.3",
     "react": "^19.3.1",
@@ -29,6 +32,7 @@
     "postcss": "^8.5.35",
     "tailwindcss": "^4.3.5",
     "typescript": "^6.0.3",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
   }
 }

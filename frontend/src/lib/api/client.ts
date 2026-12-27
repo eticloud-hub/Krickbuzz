@@ -8,6 +8,9 @@ import type {
   LoginRequest,
   MatchBallsResponse,
   MatchesResponse,
+  OtpRequestPayload,
+  OtpRequestResponse,
+  OtpVerifyPayload,
   PredictionRequest,
   PredictionResponse,
   PushSubscribeResponse,
@@ -244,6 +247,18 @@ export const api = {
 
   login: (payload: LoginRequest) =>
     apiRequest<AuthResponse>("/api/auth/login", {
+      method: "POST",
+      body: payload,
+    }),
+
+  requestOtp: (payload: OtpRequestPayload) =>
+    apiRequest<OtpRequestResponse>("/api/auth/otp/request", {
+      method: "POST",
+      body: payload,
+    }),
+
+  verifyOtp: (payload: OtpVerifyPayload) =>
+    apiRequest<AuthResponse>("/api/auth/otp/verify", {
       method: "POST",
       body: payload,
     }),

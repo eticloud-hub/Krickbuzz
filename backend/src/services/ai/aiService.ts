@@ -8,7 +8,8 @@ import { withSpan } from "../../config/telemetry.js";
 
 export type AiProvider = "gemini" | "fallback";
 
-const PROFANITY_REGEX = /\b(fuck|shit|bitch|asshole|bastard|slur|nigger|faggot|cunt|dick|pussy)\b/i;
+const PROFANITY_REGEX =
+  /\b(fuck\w*|shit\w*|bitch\w*|asshole\w*|bastard\w*|idiot\w*|moron\w*|stupid|kill\s+yourself|shut\s+up|slur|nigger\w*|faggot\w*|cunt\w*|dick\w*|pussy)\b/i;
 
 function hasKey(): boolean {
   return Boolean(env.GEMINI_API_KEY && env.GEMINI_API_KEY.trim());
@@ -95,7 +96,7 @@ export async function moderateChat(text: string): Promise<{ allowed: boolean; re
   }
 
   try {
-    const response = await withAbortTimeout(2500, (abortSignal) =>
+    const response = await withAbortTimeout(3500, (abortSignal) =>
       client.models.generateContent({
         model: env.LLM_MODEL,
         contents: `Moderate this chat message for a live sports match. Return JSON only: {"allowed": boolean, "reason": string}. Message: ${JSON.stringify(text)}`,
@@ -135,7 +136,7 @@ export async function generateBallCommentary(
   if (hasKey()) {
     try {
       const client = getClient()!;
-      const response = await withAbortTimeout(4000, (abortSignal) =>
+      const response = await withAbortTimeout(6000, (abortSignal) =>
         client.models.generateContent({
           model: env.LLM_MODEL,
           contents: `Write a crisp cricket commentary line (max 140 chars) for this ball: batter=${ball.batter}, bowler=${ball.bowler}, runsBatter=${ball.runsBatter}, runsExtra=${ball.runsExtra}, extraType=${ball.extraType}, isWicket=${ball.isWicket}, wicketType=${ball.wicketType}. Return only the commentary text.`,
@@ -207,7 +208,7 @@ export async function askTheMatch(
 
     try {
       const client = getClient()!;
-      const response = await withAbortTimeout(6000, (abortSignal) =>
+      const response = await withAbortTimeout(10000, (abortSignal) =>
         client.models.generateContent({
           model: env.LLM_MODEL,
           contents: [
@@ -440,18 +441,22 @@ function deterministicAsk(question: string, factPack: FactPack): { answer: strin
   return { answer: "The stored match data does not contain that information.", grounded: false };
 }
 
-export async function generateInningsSummary(matchId: string, innings: number): Promise<void> {
+export async function generateInningsSummary(
+  matchId: string,
+  innings: number
+): Promise<{ matchId: string; innings: number; highlights: string[]; provider: AiProvider }> {
   const factPack = await buildFactPack(matchId);
   const highlights = [
     `Total runs: ${factPack.scoreboard.runs}`,
     `Wickets: ${factPack.scoreboard.wickets}`,
     `Run rate: ${factPack.scoreboard.runRate}`,
   ];
+  let provider: AiProvider = "fallback";
 
   if (hasKey()) {
     try {
       const client = getClient()!;
-      const response = await withAbortTimeout(5000, (abortSignal) =>
+      const response = await withAbortTimeout(10000, (abortSignal) =>
         client.models.generateContent({
           model: env.LLM_MODEL,
           contents: `Summarize this innings in 3 bullet points grounded in the data. Return JSON {"highlights": string[]}. Data: ${JSON.stringify(factPack)}`,
@@ -462,6 +467,7 @@ export async function generateInningsSummary(matchId: string, innings: number): 
       const parsed = JSON.parse(raw) as { highlights?: string[] };
       if (Array.isArray(parsed.highlights) && parsed.highlights.length > 0) {
         highlights.splice(0, highlights.length, ...parsed.highlights.slice(0, 3));
+        provider = "gemini";
         logAiSuccess("inningsSummary", { matchId, innings });
       } else {
         logAiFallback("inningsSummary", new Error("Empty highlights array"), { matchId, innings });
@@ -489,4 +495,6 @@ export async function generateInningsSummary(matchId: string, innings: number): 
   } catch {
     // ignore
   }
+
+  return { matchId, innings, highlights, provider };
 }

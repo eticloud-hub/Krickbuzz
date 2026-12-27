@@ -145,13 +145,16 @@ export class WsHub {
     });
 
     // Critical: subscriber fan-out to local sockets, NO double-send.
-    // When a message arrives from Redis, we deliver to local sockets only.
-    this.redisSubscriber.on("message", (channel, message) => {
+    // ioredis psubscribe("match:*:events") emits on "pmessage" (pattern, channel, message).
+    this.redisSubscriber.on("pmessage", (_pattern, channel, message) => {
       try {
         const event: WsEvent = JSON.parse(message);
         this.deliverToMatchSubscribers(event.matchId, event);
-      } catch {
-        // ignore malformed redis messages
+      } catch (err) {
+        logger.warn(
+          { event: "ws_redis_parse_error", channel, err },
+          "Ignored malformed Redis pub/sub message"
+        );
       }
     });
   }

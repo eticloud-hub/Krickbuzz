@@ -20,6 +20,9 @@ const envSchema = z.object({
   SIM_INTERVAL_MS: z.string().default("3000"),
   ADMIN_EMAIL: z.string().email(),
   ADMIN_PASSWORD: z.string().min(8),
+  BREVO_API_KEY: z.string().optional(),
+  RESEND_API_KEY: z.string().optional(),
+  EMAIL_FROM: z.string().default("Krickbuzz Live <onboarding@resend.dev>"),
 });
 
 const parsed = envSchema.safeParse(process.env);

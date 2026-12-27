@@ -15,7 +15,8 @@ import chatRoutes from "./routes/chat.js";
 import pushRoutes from "./routes/pushRoutes.js";
 import { wsHub } from "./services/ws/wsHub.js";
 import { generateInningsSummary } from "./services/ai/aiService.js";
-import { startLiveSync } from "./services/liveFeed/cricketDataAdapter.js";
+import { startLiveSync, stopLiveSync } from "./services/liveFeed/cricketDataAdapter.js";
+import { simulateNextBall } from "./services/simulator/simulatorService.js";
 import { env as hubEnv } from "./config/env.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { setOnBallCommitted, setOnInningsEnded } from "./services/matchService.js";
@@ -150,8 +151,8 @@ app.post(
     }
     const matchId = matchIdParsed.data;
     const innings = inningsParsed.data;
-    await generateInningsSummary(matchId, innings);
-    res.status(200).json({ matchId, innings });
+    const summary = await generateInningsSummary(matchId, innings);
+    res.status(200).json({ matchId, innings, provider: summary.provider, summary });
   }
 );
 
@@ -177,6 +178,38 @@ setOnInningsEnded((matchId, innings) => {
   });
 });
 
+let simTimer: ReturnType<typeof setInterval> | null = null;
+let simInFlight = false;
+
+function startDemoSimulator(): void {
+  const enabled = String(env.ENABLE_SIMULATOR).toLowerCase() === "true";
+  if (!enabled) {
+    logger.info({ event: "simulator", enabled: false }, "Demo simulator disabled");
+    return;
+  }
+  if (simTimer) return;
+  const intervalMs = Math.max(1000, Number(env.SIM_INTERVAL_MS) || 3000);
+  logger.info({ event: "simulator", enabled: true, matchId: "demo", intervalMs }, "Demo simulator started");
+  simTimer = setInterval(() => {
+    if (simInFlight) return;
+    simInFlight = true;
+    void simulateNextBall("demo")
+      .catch((err) => {
+        logger.warn({ event: "simulator_error", matchId: "demo", err }, "Simulator tick failed");
+      })
+      .finally(() => {
+        simInFlight = false;
+      });
+  }, intervalMs);
+}
+
+function stopDemoSimulator(): void {
+  if (simTimer) {
+    clearInterval(simTimer);
+    simTimer = null;
+  }
+}
+
 if (process.env.NODE_ENV !== "test") {
   logger.info(
     {
@@ -189,10 +222,24 @@ if (process.env.NODE_ENV !== "test") {
     },
     "Server starting"
   );
-  server.listen(env.PORT, () => {
-    logger.info({ port: env.PORT }, "Server listening");
+  const port = Number(env.PORT) || 4000;
+  server.listen(port, "0.0.0.0", () => {
+    logger.info({ port, host: "0.0.0.0" }, "Server listening");
     startLiveSync();
+    startDemoSimulator();
   });
+
+  const handleShutdown = (signal: string) => {
+    logger.info({ signal }, "Graceful shutdown initiated");
+    stopDemoSimulator();
+    stopLiveSync();
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.once("SIGINT", () => handleShutdown("SIGINT"));
+  process.once("SIGTERM", () => handleShutdown("SIGTERM"));
 }
 
 export { app, server };
